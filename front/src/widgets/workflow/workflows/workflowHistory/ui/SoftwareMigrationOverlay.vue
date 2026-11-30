@@ -9,7 +9,7 @@ import {
 } from '@cloudforet-test/mirinae';
 import { IWorkflowRun } from '@/entities/workflow/model/types';
 import { useDefinitionTableModel } from '@/shared/hooks/table/definitionTable/useDefinitionTableModel';
-import { ref, watch, onBeforeMount } from 'vue';
+import { ref, watch, onBeforeMount, onBeforeUnmount } from 'vue';
 import { useToolboxTableModel } from '@/shared/hooks/table/toolboxTable/useToolboxTableModel';
 import { useGetSoftwareMigrationStatus } from '@/entities/workflow/api/index';
 
@@ -86,8 +86,11 @@ const getStatusBadgeType = (status: string) => {
   }
 };
 
-// Load SW migration status - query all execution IDs in parallel
-const loadSwMigrationStatus = async () => {
+// Load SW migration status - query all execution IDs in parallel.
+//
+// `silent` re-reads in the background: the table stays on screen with the page the reader is on,
+// instead of being swapped for the loading spinner every few seconds.
+const loadSwMigrationStatus = async (silent = false) => {
   // If there is no execution ID to query, say why there are no results. Silently
   // showing an empty screen reads to the user as "no software is installed" — when in
   // fact the query itself couldn't run.
@@ -98,7 +101,7 @@ const loadSwMigrationStatus = async () => {
     return;
   }
 
-  swLoading.value = true;
+  if (!silent) swLoading.value = true;
   swError.value = '';
   try {
     const results = await Promise.all(
@@ -139,8 +142,47 @@ const loadSwMigrationStatus = async () => {
         : 'Failed to fetch software migration status';
   } finally {
     swLoading.value = false;
+    scheduleAutoRefresh();
   }
 };
+
+/*
+  The workflow task only hands the work to cm-grasshopper and ends; the packages are installed after
+  that. So the screen is usually opened while they still read "ready" or "installing". Without a
+  re-read the reader sees that state forever and has to close and reopen the screen to learn how it
+  ended. While anything is still on its way, read again every few seconds, and say so on screen.
+*/
+const AUTO_REFRESH_MS = 10_000;
+const PENDING_STATUSES = ['ready', 'installing'];
+const isAutoRefreshing = ref(false);
+let autoRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stopAutoRefresh() {
+  if (autoRefreshTimer) clearTimeout(autoRefreshTimer);
+  autoRefreshTimer = null;
+  isAutoRefreshing.value = false;
+}
+
+function scheduleAutoRefresh() {
+  stopAutoRefresh();
+  if (!props.isVisible || swError.value) return;
+  // Read the answer itself: the table rows are filled by a watcher that runs after this.
+  const pending = swMigrationDataList.value.some((data: any) =>
+    (data?.target_mappings ?? []).some((mapping: any) =>
+      (mapping?.software_migration_status_list ?? []).some((sw: any) =>
+        PENDING_STATUSES.includes(sw?.status),
+      ),
+    ),
+  );
+  if (!pending) return;
+  isAutoRefreshing.value = true;
+  autoRefreshTimer = setTimeout(
+    () => loadSwMigrationStatus(true),
+    AUTO_REFRESH_MS,
+  );
+}
+
+const handleRefresh = () => loadSwMigrationStatus(true);
 
 // Update Run Information data
 const updateRunInfoData = (executionId: string) => {
@@ -206,6 +248,8 @@ watch(
   ([visible, ids]) => {
     if (visible && ids && ids.length > 0) {
       loadSwMigrationStatus();
+    } else {
+      stopAutoRefresh();
     }
   },
   { immediate: true },
@@ -213,6 +257,10 @@ watch(
 
 onBeforeMount(() => {
   initSwTable();
+});
+
+onBeforeUnmount(() => {
+  stopAutoRefresh();
 });
 </script>
 
@@ -294,7 +342,16 @@ onBeforeMount(() => {
           </div>
 
           <div class="table-section" data-testid="sw-migration-table">
-            <h3>Software Migration Details</h3>
+            <h3>
+              Software Migration Details
+              <span
+                v-if="isAutoRefreshing"
+                class="auto-refresh"
+                data-testid="sw-migration-auto-refresh"
+              >
+                Auto-refreshing · 10s
+              </span>
+            </h3>
             <p-toolbox-table
               :fields="swTableModel.tableState.fields"
               :items="swTableModel.tableState.displayItems"
@@ -306,6 +363,7 @@ onBeforeMount(() => {
               :sort-by="swTableModel.tableOptions.sortBy"
               @change="swTableModel.handleChange"
               @update:page-size="handlePageSizeChange"
+              @refresh="handleRefresh"
             >
               <template #col-software_version-format="{ value }">
                 <p-tooltip
@@ -402,6 +460,13 @@ onBeforeMount(() => {
       margin-bottom: 1rem;
       color: #374151;
     }
+  }
+
+  .auto-refresh {
+    margin-left: 0.5rem;
+    font-size: 0.75rem;
+    font-weight: normal;
+    color: #6b6e78;
   }
 
   .loading-section {
