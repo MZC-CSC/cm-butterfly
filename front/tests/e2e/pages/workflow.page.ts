@@ -210,6 +210,38 @@ export class WorkflowPage {
     });
   }
 
+  /**
+   * Watch the run on the Run Status screen until it ends, the way a person waits for it.
+   *
+   * The viewer polls the run on its own and shows the run's state on the badge beside the run
+   * history ("Running" → "Success" / "Failed"). That badge is what is read here — the progress bar
+   * is drawn only while a run is in flight and is gone once it ends, so it cannot say how it ended.
+   * Nothing here asks the backend: if the screen stops updating, this waits out and fails, which is
+   * the point — a run that finished but never shows as finished is a defect the reader would hit.
+   */
+  async waitRunEndOnScreen(
+    workflowName: string,
+    timeoutMs: number,
+  ): Promise<string> {
+    await this.openRunViewer(workflowName, true);
+    const badge = this.page.getByTestId('workflow-run-state');
+    let state = '';
+    await expect
+      .poll(
+        async () => {
+          state = ((await badge.innerText().catch(() => '')) ?? '').trim();
+          return state;
+        },
+        {
+          timeout: timeoutMs,
+          intervals: [10_000],
+          message: `"${workflowName}" 의 실행이 화면에서 끝나지 않았다`,
+        },
+      )
+      .toMatch(/^(success|failed)$/i);
+    return state.toLowerCase();
+  }
+
   /** A task node in the graph */
   runNode(taskName: string): Locator {
     return this.page.locator(
@@ -1609,6 +1641,46 @@ export class WorkflowPage {
     await expect(this.swTable.or(this.swError).first()).toBeVisible({
       timeout: contentTimeoutMs,
     });
+  }
+
+  /**
+   * Wait with the result screen open until nothing is still installing.
+   *
+   * The screen re-reads by itself every few seconds while any package reads "ready" or
+   * "installing", and shows "Auto-refreshing" while it does. When that label is gone the screen
+   * has stopped waiting, which is the moment a person would read the result.
+   */
+  async waitSoftwareMigrationSettledOnScreen(timeoutMs: number): Promise<void> {
+    await expect(
+      this.page.getByTestId('sw-migration-auto-refresh'),
+      '결과 화면이 설치 진행 중 표시를 끝내지 않았다',
+    ).toBeHidden({ timeout: timeoutMs });
+  }
+
+  /** "Total Software" on the result screen — the count the reader is told */
+  async softwareMigrationTotal(): Promise<number> {
+    const text = await this.page
+      .getByTestId('sw-migration-total-software')
+      .innerText();
+    return Number(text.trim());
+  }
+
+  /**
+   * Read every row of the result table, page by page, as a person scrolling through it would.
+   *
+   * ★ The table shows 15 rows a page. Reading only the first page made 41 installed packages look
+   *   like 15, and the rest looked "missing from the screen" (2026-11-30).
+   */
+  async readAllSoftwareMigrationRows(): Promise<
+    { name: string; status: string; error: string }[]
+  > {
+    const pager = new TablePagination(this.page, this.swTable);
+    const out: { name: string; status: string; error: string }[] = [];
+    for (;;) {
+      out.push(...(await this.readSoftwareMigrationRows()));
+      if (!(await pager.next())) break;
+    }
+    return out;
   }
 
   /** The error text if the result screen showed an error (empty string if none) */

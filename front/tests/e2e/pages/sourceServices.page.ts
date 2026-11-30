@@ -289,15 +289,23 @@ export class SourceServicesPage {
     label: string,
   ): Promise<void> {
     const filter = this.page.getByTestId('source-group-type-filter').first();
-    await humanClick(filter);
-    await humanClick(
-      filter
-        .locator('.p-context-menu-item', {
-          hasText: new RegExp(`^\\s*${label}\\s*$`),
-        })
-        .first(),
-    );
-    await expect(filter).toHaveAttribute('data-value', value);
+    // 화면을 연 직후에는 목록이 그려지면서 툴박스가 한 번 다시 그려진다. 그 사이에 연 메뉴는
+    // 항목이 DOM 에서 떨어져 나가 클릭이 끝나지 않는다(2026-11-30 최종 흐름 시나리오).
+    // 그래서 메뉴를 다시 열어 고르고, 고른 결과(data-value)로 판정한다.
+    await expect(async () => {
+      await humanClick(filter);
+      await humanClick(
+        filter
+          .locator('.p-context-menu-item', {
+            hasText: new RegExp(`^\\s*${label}\\s*$`),
+          })
+          .first(),
+        { timeout: 5_000 },
+      );
+      await expect(filter).toHaveAttribute('data-value', value, {
+        timeout: 2_000,
+      });
+    }).toPass({ timeout: 30_000 });
   }
 
   async goto(): Promise<void> {
