@@ -11,6 +11,7 @@ import {
   resolveWorkflowIdByName,
   waitWorkflowRunTerminal,
 } from '../support/apiWait';
+import { deleteWorkflowById } from '../support/seedWorkflow';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -498,5 +499,124 @@ When(
     );
     await wf.expectDesignerOpen();
     await wf.selectTaskInDesigner(workflowData.infraMigrationTask);
+  },
+);
+
+// ── Model lookup task of a workflow made from a target model ─────────────────
+//
+// The migrate_infra_workflow / migrate_software_workflow templates start with a cm-damselfly lookup
+// task. Since cm-damselfly 0.6.6 that lookup needs the kind of the model (modelType for an infra
+// model, modelStage for a software model), and cm-cicada 0.7.1 puts it in the template. The console
+// fills only the model id, so what is checked here is what the saved workflow will actually call:
+// the id of this target model and the template's query, read back from cm-cicada, and that the same
+// call answers with this model from cm-damselfly. Nothing is run, so no cloud resource is made.
+
+async function proxyPost(
+  page: import('@playwright/test').Page,
+  token: string,
+  op: string,
+  data: Record<string, unknown>,
+): Promise<any> {
+  const res = await page.request.post(`/api/${op}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  expect(
+    res.ok(),
+    `${op} 실패: ${res.status()} ${await res.text()}`,
+  ).toBeTruthy();
+  return (await res.json())?.responseData;
+}
+
+When(
+  '{string} 목표 모델로 워크플로우를 만들어 저장하면',
+  async ({ page }, targetModelName: string) => {
+    const models = new ModelsPage(page);
+    const wf = new WorkflowPage(page);
+    const name = `${workflowData.createNamePrefix}-lookup-${Date.now()}`;
+
+    await models.openWorkflowEditorFromTarget(uniqueName(targetModelName));
+    await wf.expectDesignerOpen();
+    await wf.fillWorkflowName(name);
+    await wf.saveWorkflow();
+    scenarioState.lookupWorkflowName = name;
+    scenarioState.lookupTargetModelName = uniqueName(targetModelName);
+  },
+);
+
+Then(
+  '저장된 워크플로우의 모델 조회 태스크가 그 목표 모델을 조회한다',
+  async ({ page }) => {
+    const wfName = scenarioState.lookupWorkflowName!;
+    const modelName = scenarioState.lookupTargetModelName!;
+    const token = await getSessionToken(page);
+    expect(token, '로그인 세션에서 access token을 찾지 못했다').not.toEqual('');
+
+    const wfId = await resolveWorkflowIdByName({
+      request: page.request,
+      token,
+      name: wfName,
+    });
+    expect(wfId, `저장한 워크플로우 "${wfName}" 를 찾지 못했다`).not.toEqual(
+      '',
+    );
+    try {
+      const models = await proxyPost(page, token, 'cm-damselfly/GetModels', {
+        queryParams: { modelStage: 'target' },
+      });
+      const target = (models ?? []).find(
+        (m: any) => m?.userModelName === modelName,
+      );
+      expect(
+        target,
+        `목표 모델 "${modelName}" 이 cm-damselfly 에 없다`,
+      ).toBeTruthy();
+      const isInfra = target.category === 'infra';
+      const expectedQuery = isInfra
+        ? { modelType: 'cloud' }
+        : { modelStage: 'target' };
+      const lookupComponent = isInfra
+        ? 'damselfly_task_get_cloud_infra_model'
+        : 'damselfly_task_get_target_software_model';
+
+      // Read the stored definition from the list: get-workflow also asks airflow, which has not parsed
+      // the new DAG yet right after saving.
+      const list = await proxyPost(page, token, 'cm-cicada/list-workflow', {});
+      const saved = (list ?? []).find((w: any) => w?.id === wfId);
+      const tasks = (saved?.data?.task_groups ?? []).flatMap(
+        (g: any) => g?.tasks ?? [],
+      );
+      const lookup = tasks.find(
+        (t: any) => t?.task_component === lookupComponent,
+      );
+      expect(
+        lookup,
+        `저장된 워크플로우에 ${lookupComponent} 태스크가 없다`,
+      ).toBeTruthy();
+      expect(
+        lookup.spec?.path_params?.id,
+        '조회 태스크가 이 목표 모델의 ID 를 담지 않았다',
+      ).toBe(target.id);
+      expect(
+        lookup.spec?.query_params,
+        '조회 태스크의 query 가 템플릿과 다르다',
+      ).toEqual(expectedQuery);
+
+      // The same call the task will make, through the console's proxy.
+      const got = await proxyPost(
+        page,
+        token,
+        isInfra
+          ? 'cm-damselfly/GetInfraModel'
+          : 'cm-damselfly/GetSoftwareModel',
+        { pathParams: { id: target.id }, queryParams: expectedQuery },
+      );
+      expect(
+        got?.id,
+        'cm-damselfly 가 그 조회로 이 목표 모델을 돌려주지 않았다',
+      ).toBe(target.id);
+    } finally {
+      await deleteWorkflowById({ request: page.request, token, id: wfId });
+    }
   },
 );

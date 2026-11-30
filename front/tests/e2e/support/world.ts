@@ -61,6 +61,9 @@ export const scenarioState: {
   exportedFileContent?: string;
   /** The notice that was opened, so the next step can check that *it* was marked read */
   notificationId?: string;
+  /** Workflow saved from a target model, and that model's name (checked by the lookup step) */
+  lookupWorkflowName?: string;
+  lookupTargetModelName?: string;
 } = {};
 
 export function resetScenarioState(): void {
