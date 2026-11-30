@@ -278,11 +278,15 @@ onBeforeMount(() => {
             <div class="summary-cards">
               <div class="summary-card">
                 <span class="label">Total Executions</span>
-                <span class="value">{{ swMigrationDataList.length }}</span>
+                <span
+                  class="value"
+                  data-testid="sw-migration-total-executions"
+                  >{{ swMigrationDataList.length }}</span
+                >
               </div>
               <div class="summary-card">
                 <span class="label">Total Software</span>
-                <span class="value">{{
+                <span class="value" data-testid="sw-migration-total-software">{{
                   swTableModel.tableState.items.length
                 }}</span>
               </div>
