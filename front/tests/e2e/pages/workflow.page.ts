@@ -1938,6 +1938,94 @@ export class WorkflowPage {
     await this.page.waitForTimeout(600);
   }
 
+  /**
+   * Drop a component from the palette onto an empty canvas.
+   *
+   * With no task yet there is nothing to drop beside, so the drop goes on the place the library
+   * shows while something is being dragged (`.sqd-placeholder`). It only appears once a drag has
+   * started, so it is looked up after the pointer is already moving.
+   */
+  async dropFromPaletteOnEmptyCanvas(component: string): Promise<void> {
+    // The library listens for mousedown on the item itself (`.sqd-toolbox-item`); pressing the
+    // list around it starts a text selection instead of a drag.
+    const item = this.page
+      .locator('.sqd-toolbox-item')
+      .filter({ hasText: new RegExp(`^\\s*${component}\\s*$`) })
+      .first();
+    await item.scrollIntoViewIfNeeded();
+    await expect(item, `팔레트에 "${component}" 가 없다`).toBeVisible({
+      timeout: 15_000,
+    });
+    const from = await item.boundingBox();
+    const area = await this.designer.boundingBox();
+    if (!from || !area) throw new Error('팔레트 항목이나 캔버스를 찾지 못했다');
+
+    await this.page.mouse.move(
+      from.x + from.width / 2,
+      from.y + from.height / 2,
+    );
+    await this.page.mouse.down();
+    const midX = area.x + area.width / 2;
+    const midY = area.y + area.height / 2;
+    for (let step = 1; step <= 8; step += 1) {
+      await this.page.mouse.move(
+        from.x + ((midX - from.x) * step) / 8,
+        from.y + ((midY - from.y) * step) / 8,
+        { steps: 2 },
+      );
+    }
+    const placeholder = this.designer.locator('.sqd-placeholder').first();
+    await expect(
+      placeholder,
+      '끌기 중에 놓을 자리가 나타나지 않았다',
+    ).toBeVisible({
+      timeout: 5_000,
+    });
+    const to = await placeholder.boundingBox();
+    if (!to) throw new Error('놓을 자리의 위치를 읽지 못했다');
+    await this.page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, {
+      steps: 6,
+    });
+    await this.page.mouse.up();
+    await this.page.waitForTimeout(600);
+  }
+
+  /** Names written on the tasks currently on the canvas. */
+  async canvasTaskNames(): Promise<string[]> {
+    // The tasks are SVG, which has no innerText - read the text nodes.
+    return this.designer
+      .locator('.sqd-step-task')
+      .evaluateAll(els => els.map(e => (e.textContent ?? '').trim()));
+  }
+
+  /** The error toast's text, once it shows. */
+  async errorToastText(): Promise<string> {
+    const toast = this.page
+      .locator('.p-toast-alert .alert-contents.alert')
+      .last();
+    await expect(toast).toBeVisible({ timeout: 15_000 });
+    return (await toast.innerText()).trim();
+  }
+
+  /** Start a new workflow from the list's Add. */
+  async startNewWorkflowFromList(): Promise<void> {
+    await humanClick(this.page.getByTestId('workflow-create'));
+    await expect(this.designer).toBeVisible({ timeout: 20_000 });
+  }
+
+  /** Press Save and leave the editor open - for the cases that must not save. */
+  async pressSave(): Promise<void> {
+    await humanClick(this.designerSaveButton);
+  }
+
+  get designerRoot(): Locator {
+    return this.designer;
+  }
+
+  get templateDropdown(): Locator {
+    return this.designerTemplateDropdown;
+  }
+
   /** Said in place of the button when nothing runs before this task. */
   get noEarlierTaskNote(): Locator {
     return this.page.getByTestId('wf-ref-none-available');

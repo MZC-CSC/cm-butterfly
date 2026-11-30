@@ -4,11 +4,8 @@
   cm-butterfly 콘솔에서 cm-cicada 워크플로우를 조회·실행한다.
   cm-cicada는 TaskComponent를 type/spec 스키마(http · http_xcom · bash · ssh · trigger_workflow)로 정의한다.
 
-  # ★ "워크플로우 디자이너 열기"는 여기(@unit)에서 뺐다.
-  #   워크플로우 목록 툴박스의 Add 버튼은 소스에서 아예 `disabled`로 박혀 있다(WorkflowList.vue).
-  #   즉 목록에서는 디자이너로 들어갈 수 없다. 실제 진입점은 *타깃 모델 상세*의 워크플로우 생성이라,
-  #   디자이너는 타깃 모델이 있는 시나리오에서 그 경로로 검증한다.
-  #   없는 진입점을 기다리다 테스트가 죽지 않도록 여기서는 걷어냈다.
+  # ★ 목록의 Add 로 새 워크플로우를 여는 것은 워크플로우-목록에서생성.feature 에서 본다.
+  #   (2026-11-30 까지 Add 는 소스에서 `disabled` 였고, 디자이너는 타깃 모델 상세에서만 열렸다.)
 
   배경:
     먼저 "cmiguser"로 로그인한다
