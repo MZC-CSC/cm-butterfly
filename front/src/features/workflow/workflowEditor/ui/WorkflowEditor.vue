@@ -61,6 +61,21 @@ interface IProps {
 }
 
 const props = defineProps<IProps>();
+
+/**
+ * Opened from the workflow list: no target model and no migration type behind it.
+ *
+ * Such a workflow starts on an empty canvas - the reader builds it from the Toolbox or picks a
+ * template. The other way into `add` (a target model's Make Workflow) always brings a model and
+ * a migration type, and keeps loading the migration template for it.
+ */
+const isBlankCreate = computed(
+  () =>
+    props.toolType === 'add' &&
+    !props.targetModel &&
+    !props.migrationType &&
+    !props.recommendedModel,
+);
 const emit = defineEmits([
   'update:close-modal',
   'update:trigger',
@@ -230,6 +245,9 @@ onBeforeMount(function () {
         console.warn(`${templateName} template not found`);
       }
       // Load template → build sequence → (at the end of loadSequence) inject the target model.
+      load();
+    } else if (isBlankCreate.value) {
+      // Nothing is chosen for the reader - the canvas starts empty until a template is picked.
       load();
     } else if (props.toolType === 'add') {
       // For add mode, use recommendedModel from props
@@ -867,7 +885,11 @@ async function loadWorkflow() {
   }
 
   // Set workflow name and description
-  if (props.toolType === 'add') {
+  if (isBlankCreate.value) {
+    // Keep whatever the reader has typed; a picked template only fills an empty name.
+    workflowName.value.value =
+      workflowName.value.value || workflowData.value?.name || '';
+  } else if (props.toolType === 'add') {
     // For add mode, set default name based on migrationType
     const defaultName =
       props.migrationType === 'infra'
@@ -1169,6 +1191,18 @@ function handleSaveCallback(designer: Designer | null) {
   trigger.value = false;
   try {
     const definition = designer?.getDefinition();
+    // A workflow started from the list has no name until one is typed, and may have no task yet.
+    if (!workflowName.value.value.trim()) {
+      showErrorMessage('Cannot save', 'Enter a workflow name.');
+      return;
+    }
+    if (!(definition?.sequence ?? []).length) {
+      showErrorMessage(
+        'Cannot save',
+        'Add at least one task from the Toolbox, or pick a template.',
+      );
+      return;
+    }
     const problems = workflowToolModel.validateDesignerSequence(
       (definition?.sequence ?? []) as Step[],
     );
@@ -1350,7 +1384,11 @@ function handleSelectTemplate(e) {
               works inside a parallel box. A first-time user has no way to learn that rule from the
               screen, so we link to the guide.
             -->
-            <PFieldGroup class="flex-1" :label="'Workflow Template'" required>
+            <PFieldGroup
+              class="flex-1"
+              :label="'Workflow Template'"
+              :required="!isBlankCreate"
+            >
               <p-select-dropdown
                 class="w-full"
                 data-testid="workflow-template-select"
