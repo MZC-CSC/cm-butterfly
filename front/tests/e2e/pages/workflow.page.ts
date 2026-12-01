@@ -2122,11 +2122,35 @@ export class WorkflowPage {
       .evaluateAll(nodes => nodes.map(node => node.textContent?.trim() ?? ''));
   }
 
-  /** Typing a path in by hand, for anything the list does not cover. */
-  async enterReferenceByHand(taskName: string, path: string): Promise<void> {
-    await humanClick(this.referencePicker.locator('.rp-manual > summary'));
-    await this.page.getByTestId('wf-ref-manual-task').fill(taskName);
-    await this.page.getByTestId('wf-ref-path-input').fill(path);
+  /**
+   * Typing a reference in by hand, in the one-line form cm-cicada reads:
+   * `task` for the whole result, `task.$.path` for one value of it.
+   */
+  async enterReferenceByHand(reference: string): Promise<void> {
+    const box = this.page.getByTestId('wf-ref-manual-input');
+    if (!(await box.isVisible())) {
+      await humanClick(this.referencePicker.locator('.rp-manual > summary'));
+    }
+    await box.fill(reference);
+  }
+
+  /** The short note under the direct-entry box. */
+  get referenceManualHelp(): Locator {
+    return this.page.getByTestId('wf-ref-manual-help');
+  }
+
+  /** The "?" next to Body Parameters and the note it opens. */
+  get bodyHelpToggle(): Locator {
+    return this.page.getByTestId('wf-body-help-toggle');
+  }
+
+  get bodyHelp(): Locator {
+    return this.page.getByTestId('wf-body-help');
+  }
+
+  /** What hovering the purple button on a field shows. */
+  referenceAddHelp(field: string): Locator {
+    return this.referenceAdd(field).locator('.btn-ref-help');
   }
 
   /** The whole body coming from one earlier task. */
