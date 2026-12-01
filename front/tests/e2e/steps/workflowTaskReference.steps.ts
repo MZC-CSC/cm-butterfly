@@ -169,6 +169,25 @@ When('{string} 태스크를 편집하면', async ({ page }, taskName: string) =>
   await new WorkflowPage(page).selectTaskInDesigner('', taskName);
 });
 
+When('속성 패널을 X 로 닫으면', async ({ page }) => {
+  await new WorkflowPage(page).closeTaskEditor();
+});
+
+When(
+  '캔버스에서 {string} 태스크를 다시 누르면',
+  async ({ page }, taskName: string) => {
+    await new WorkflowPage(page).clickTaskOnCanvas(taskName);
+  },
+);
+
+// The library only opens the panel when the selection changes, so clicking the task that
+// is still selected used to leave it closed (2026-12-01, found on the dev server).
+Then('속성 패널이 다시 열린다', async ({ page }) => {
+  await expect(new WorkflowPage(page).taskEditorPanel).toBeVisible({
+    timeout: 5_000,
+  });
+});
+
 // ── What may be taken from ───────────────────────────────────────────────────
 
 Then('가져올 앞선 태스크가 없다는 안내가 보인다', async ({ page }) => {

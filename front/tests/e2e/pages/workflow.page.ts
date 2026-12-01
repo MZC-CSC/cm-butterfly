@@ -661,6 +661,27 @@ export class WorkflowPage {
     await expect(this.taskEditor).toBeVisible({ timeout: 15_000 });
   }
 
+  /** Close the properties panel with its own X (the library's toggle). */
+  async closeTaskEditor(): Promise<void> {
+    await humanClick(this.page.locator('.sqd-smart-editor-toggle').first());
+    await expect(this.taskEditor).toBeHidden({ timeout: 10_000 });
+  }
+
+  /** Click a task on the canvas without assuming the panel will open. */
+  async clickTaskOnCanvas(taskName: string): Promise<void> {
+    await humanClick(
+      this.designer
+        .locator('.sqd-step-task')
+        .filter({ hasText: taskName })
+        .last(),
+    );
+  }
+
+  /** Whether the properties panel for a task is on screen. */
+  get taskEditorPanel(): Locator {
+    return this.taskEditor;
+  }
+
   /** Task edit panel */
   private get taskEditor(): Locator {
     return this.page.getByTestId('wf-task-editor');
