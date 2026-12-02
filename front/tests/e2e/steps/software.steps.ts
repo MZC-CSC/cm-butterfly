@@ -348,3 +348,74 @@ Then(
     console.log('\n' + md + '\n');
   },
 );
+
+/**
+ * Step "then on the software migration result screen every package shows as finished"
+ *
+ * The verdict comes from the screen the reader looks at — History → View SW — not from the
+ * backend. Every page of the table is read, the row count has to match the "Total Software" the
+ * screen states, and every row has to read finished. Whatever does not is listed in the report.
+ */
+Then(
+  '소프트웨어 마이그레이션 결과 화면에서 모든 소프트웨어가 완료로 보인다',
+  async ({ page, $testInfo }) => {
+    const wf = new WorkflowPage(page);
+    const name = scenarioState.softwareWorkflowName;
+    expect(
+      name,
+      '소프트웨어 마이그레이션 워크플로우가 만들어지지 않았다',
+    ).toBeTruthy();
+
+    await wf.gotoWorkflows();
+    await wf.selectWorkflow(name!);
+    await wf.openHistoryTab();
+    expect(
+      await wf.waitSoftwareMigrationButton(120_000),
+      '실행 이력에 "View SW" 버튼이 나타나지 않았다 — 화면이 이 실행을 소프트웨어 마이그레이션으로 알아보지 못했다',
+    ).toBe(true);
+    await wf.openSoftwareMigrationResult();
+
+    const screenError = await wf.softwareMigrationErrorText();
+    expect(screenError, `결과 화면에 오류가 표시됐다: ${screenError}`).toBe('');
+
+    // The workflow ends once cm-grasshopper takes the job; the packages install after that, so the
+    // screen opens on "ready". It re-reads by itself while anything is pending and says so — wait,
+    // with the screen open, until it has nothing left to wait for.
+    test.setTimeout(120 * 60_000);
+    await wf.waitSoftwareMigrationSettledOnScreen(45 * 60_000);
+
+    const total = await wf.softwareMigrationTotal();
+    const rows = await wf.readAllSoftwareMigrationRows();
+    const notFinished = rows.filter(r => !/^finished$/i.test(r.status));
+
+    const md = [
+      '# 소프트웨어 마이그레이션 결과 화면(View SW)',
+      '',
+      `- 화면의 Total Software: **${total}**`,
+      `- 모든 쪽에서 읽은 행: **${rows.length}**`,
+      `- finished 가 아닌 행: **${notFinished.length}**`,
+      '',
+      '| 소프트웨어 | 상태 | 오류 |',
+      '|-----------|------|------|',
+      ...rows.map(
+        r =>
+          `| ${r.name} | ${r.status} | ${(r.error || '-').slice(0, 120).replace(/\|/g, '/')} |`,
+      ),
+    ].join('\n');
+    await $testInfo.attach('소프트웨어-마이그레이션-결과-화면', {
+      body: md,
+      contentType: 'text/markdown',
+    });
+    console.log('\n' + md + '\n');
+
+    expect(total, '결과 화면에 소프트웨어가 하나도 없다').toBeGreaterThan(0);
+    expect(
+      rows.length,
+      `화면이 말하는 Total(${total})과 표에 실제로 나온 행 수(${rows.length})가 다르다`,
+    ).toBe(total);
+    expect(
+      notFinished.map(r => `${r.name}:${r.status}`),
+      '완료되지 않은 소프트웨어가 화면에 있다',
+    ).toEqual([]);
+  },
+);

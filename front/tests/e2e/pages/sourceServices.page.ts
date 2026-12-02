@@ -274,7 +274,40 @@ export class SourceServicesPage {
 
   // ───────────────────────── 액션 ─────────────────────────
 
-  /** 소스 서비스 화면으로 이동 */
+  /**
+   * 소스 서비스 화면으로 가서 목록을 클라우드 유형으로 좁힌다.
+   * 클라우드 계정(CSP) 소스는 온프레미스와 같은 목록에 있고, 유형 필터로 나눈다(Cloud Sources 메뉴는 없앴다).
+   */
+  async gotoCloud(): Promise<void> {
+    await this.goto();
+    await this.filterByType('csp', 'Cloud');
+  }
+
+  /** 목록의 유형 필터. 고른 값은 루트의 data-value 로 드러난다(미리내 선택 상태는 표준 속성이 아니다). */
+  async filterByType(
+    value: '' | 'onprem' | 'csp',
+    label: string,
+  ): Promise<void> {
+    const filter = this.page.getByTestId('source-group-type-filter').first();
+    // 화면을 연 직후에는 목록이 그려지면서 툴박스가 한 번 다시 그려진다. 그 사이에 연 메뉴는
+    // 항목이 DOM 에서 떨어져 나가 클릭이 끝나지 않는다(2026-11-30 최종 흐름 시나리오).
+    // 그래서 메뉴를 다시 열어 고르고, 고른 결과(data-value)로 판정한다.
+    await expect(async () => {
+      await humanClick(filter);
+      await humanClick(
+        filter
+          .locator('.p-context-menu-item', {
+            hasText: new RegExp(`^\\s*${label}\\s*$`),
+          })
+          .first(),
+        { timeout: 5_000 },
+      );
+      await expect(filter).toHaveAttribute('data-value', value, {
+        timeout: 2_000,
+      });
+    }).toPass({ timeout: 30_000 });
+  }
+
   async goto(): Promise<void> {
     await openScreen(
       this.page,
@@ -887,12 +920,19 @@ export class SourceServicesPage {
    *
    *   기다릴 것은 버튼의 겉모습이 아니라 **화면이 말하는 상태**다. Refresh 는 서버에 다시 물어
    *   Agent Status 를 갱신하고, 그 값이 success 여야 수집이 실제로 결과를 가져온다.
+   *
+   * ★ 한 번 누르고 기다리기만 하면 안 된다 (2026-11-10). 화면은 Refresh 를 누를 때만 서버에
+   *   다시 묻는다. 소스 서버를 막 켠 직후에는 연결은 되지만 에이전트가 아직 응답하지 않아
+   *   PartialSuccess(또는 Failed)가 오고, 그 값은 다시 누르기 전까지 바뀌지 않는다. 사람도
+   *   상태가 바뀔 때까지 다시 누른다 — 그래서 Success 가 될 때까지 다시 누른다.
    */
   async refreshGroupStatus(): Promise<void> {
-    await humanClick(this.groupRefreshButton);
-    await expect(this.groupStatus).toHaveAttribute('data-status', 'Success', {
-      timeout: 60_000,
-    });
+    await expect(async () => {
+      await humanClick(this.groupRefreshButton);
+      await expect(this.groupStatus).toHaveAttribute('data-status', 'Success', {
+        timeout: 15_000,
+      });
+    }).toPass({ timeout: 180_000, intervals: [10_000] });
   }
 
   /** 인프라 수집 실행 (그룹단위 import-infra) — 선택된 그룹 상세에서 Refresh 후 Collect Infra */
@@ -917,6 +957,9 @@ export class SourceServicesPage {
     await humanClick(this.refineSaveButton); // Convert 후 활성화(자동 대기)
     await humanFill(this.refineModelNameInput, name);
     await humanClick(this.refineModelNameConfirm);
+    // 저장은 모델 두 개(소스 원본 → 계획 모델)를 차례로 만들고, 둘 다 끝나야 창이 닫힌다.
+    // 닫히기 전에 다음 화면으로 넘어가면 두 번째 요청이 끊긴다. (2026-11-19)
+    await expect(this.refineConvertButton).toBeHidden({ timeout: 60_000 });
   }
 
   /** 수집된 소프트웨어를 damselfly 소스모델(SoftwareModel, "Basic")로 저장(인프라와 동일 팝업 흐름). */
@@ -925,6 +968,23 @@ export class SourceServicesPage {
     await humanClick(this.refineSaveButton);
     await humanFill(this.refineModelNameInput, name);
     await humanClick(this.refineModelNameConfirm);
+    // 저장은 모델 두 개(소스 원본 → 계획 모델)를 차례로 만들고, 둘 다 끝나야 창이 닫힌다.
+    // 닫히기 전에 다음 화면으로 넘어가면 두 번째 요청이 끊긴다. (2026-11-19)
+    await expect(this.refineConvertButton).toBeHidden({ timeout: 60_000 });
+  }
+
+  /** 수집 결과 창이 열렸다(Collect 가 수집을 마치면 자동으로 연다). */
+  async expectCollectViewerOpen(): Promise<void> {
+    await expect(this.refineConvertButton).toBeVisible({ timeout: 120_000 });
+  }
+
+  /** 수집된 버킷을 소스 모델 + 계획 모델로 저장(인프라·SW 와 같은 수집 결과 창 흐름). */
+  async saveCollectedObjectStorageAsSourceModel(name: string): Promise<void> {
+    await humanClick(this.refineConvertButton);
+    await humanClick(this.refineSaveButton);
+    await humanFill(this.refineModelNameInput, name);
+    await humanClick(this.refineModelNameConfirm);
+    await expect(this.refineConvertButton).toBeHidden({ timeout: 60_000 });
   }
 
   /** 선택된 소스그룹 삭제 (delete-source-group) */

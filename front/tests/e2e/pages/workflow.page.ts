@@ -24,7 +24,7 @@ import { openScreen } from '../support/navigate';
  * ⚠️ Sections without data-testid: the workflow domain .vue files currently have no data-testid.
  *   BAR-880 (selector stabilization) — data-testid has been added at the key points of the workflow domain:
  *     workflow-list-table · taskcomponent-list-table · workflow-template-list-table ·
- *     workflow-json-view (open JSON from detail) · workflow-json-viewer (viewer body).
+ *     workflow-viewer-view-json-btn (open JSON from Run Status) · workflow-json-viewer (viewer body).
  *   Even if screen text or DOM structure changes, these testids locate elements precisely. Only sections
  *   that still lack a testid keep a role/text fallback, and the fallback is removed as testids are added.
  */
@@ -208,6 +208,38 @@ export class WorkflowPage {
     await expect(this.page.getByTestId('workflow-run-graph')).toBeVisible({
       timeout: 15_000,
     });
+  }
+
+  /**
+   * Watch the run on the Run Status screen until it ends, the way a person waits for it.
+   *
+   * The viewer polls the run on its own and shows the run's state on the badge beside the run
+   * history ("Running" → "Success" / "Failed"). That badge is what is read here — the progress bar
+   * is drawn only while a run is in flight and is gone once it ends, so it cannot say how it ended.
+   * Nothing here asks the backend: if the screen stops updating, this waits out and fails, which is
+   * the point — a run that finished but never shows as finished is a defect the reader would hit.
+   */
+  async waitRunEndOnScreen(
+    workflowName: string,
+    timeoutMs: number,
+  ): Promise<string> {
+    await this.openRunViewer(workflowName, true);
+    const badge = this.page.getByTestId('workflow-run-state');
+    let state = '';
+    await expect
+      .poll(
+        async () => {
+          state = ((await badge.innerText().catch(() => '')) ?? '').trim();
+          return state;
+        },
+        {
+          timeout: timeoutMs,
+          intervals: [10_000],
+          message: `"${workflowName}" 의 실행이 화면에서 끝나지 않았다`,
+        },
+      )
+      .toMatch(/^(success|failed)$/i);
+    return state.toLowerCase();
   }
 
   /** A task node in the graph */
@@ -627,6 +659,27 @@ export class WorkflowPage {
           .first();
     await humanClick(step);
     await expect(this.taskEditor).toBeVisible({ timeout: 15_000 });
+  }
+
+  /** Close the properties panel with its own X (the library's toggle). */
+  async closeTaskEditor(): Promise<void> {
+    await humanClick(this.page.locator('.sqd-smart-editor-toggle').first());
+    await expect(this.taskEditor).toBeHidden({ timeout: 10_000 });
+  }
+
+  /** Click a task on the canvas without assuming the panel will open. */
+  async clickTaskOnCanvas(taskName: string): Promise<void> {
+    await humanClick(
+      this.designer
+        .locator('.sqd-step-task')
+        .filter({ hasText: taskName })
+        .last(),
+    );
+  }
+
+  /** Whether the properties panel for a task is on screen. */
+  get taskEditorPanel(): Locator {
+    return this.taskEditor;
   }
 
   /** Task edit panel */
@@ -1542,6 +1595,30 @@ export class WorkflowPage {
    * A single, non-throwing visibility check — no reload loop. Callers that want a best-effort, time-bounded probe
    * pass a short timeout; the button being absent within that window is a valid answer (returns false).
    */
+  /**
+   * Close every open software migration result screen. It is a full-screen overlay that covers the
+   * menu, and the View SW path leaves it open (the run-result path closes its own); two can end up
+   * stacked. Closed from the top one down with its back button.
+   */
+  async closeSoftwareMigrationOverlays(): Promise<void> {
+    // Count only the shown ones: a hidden copy of the overlay stays in the DOM after it is closed.
+    const shown = this.page.locator(
+      '[data-testid="sw-migration-overlay"]:visible',
+    );
+    for (let i = 0; i < 5; i += 1) {
+      const count = await shown.count();
+      if (count === 0) return;
+      await humanClick(
+        shown
+          .nth(count - 1)
+          .locator('.page-top button')
+          .first(),
+      );
+      await expect(shown).toHaveCount(count - 1, { timeout: 15_000 });
+    }
+    await expect(shown).toHaveCount(0);
+  }
+
   async hasSoftwareMigrationResult(timeoutMs = 30_000): Promise<boolean> {
     return this.viewSwButton
       .isVisible({ timeout: timeoutMs })
@@ -1585,6 +1662,46 @@ export class WorkflowPage {
     await expect(this.swTable.or(this.swError).first()).toBeVisible({
       timeout: contentTimeoutMs,
     });
+  }
+
+  /**
+   * Wait with the result screen open until nothing is still installing.
+   *
+   * The screen re-reads by itself every few seconds while any package reads "ready" or
+   * "installing", and shows "Auto-refreshing" while it does. When that label is gone the screen
+   * has stopped waiting, which is the moment a person would read the result.
+   */
+  async waitSoftwareMigrationSettledOnScreen(timeoutMs: number): Promise<void> {
+    await expect(
+      this.page.getByTestId('sw-migration-auto-refresh'),
+      '결과 화면이 설치 진행 중 표시를 끝내지 않았다',
+    ).toBeHidden({ timeout: timeoutMs });
+  }
+
+  /** "Total Software" on the result screen — the count the reader is told */
+  async softwareMigrationTotal(): Promise<number> {
+    const text = await this.page
+      .getByTestId('sw-migration-total-software')
+      .innerText();
+    return Number(text.trim());
+  }
+
+  /**
+   * Read every row of the result table, page by page, as a person scrolling through it would.
+   *
+   * ★ The table shows 15 rows a page. Reading only the first page made 41 installed packages look
+   *   like 15, and the rest looked "missing from the screen" (2026-11-30).
+   */
+  async readAllSoftwareMigrationRows(): Promise<
+    { name: string; status: string; error: string }[]
+  > {
+    const pager = new TablePagination(this.page, this.swTable);
+    const out: { name: string; status: string; error: string }[] = [];
+    for (;;) {
+      out.push(...(await this.readSoftwareMigrationRows()));
+      if (!(await pager.next())) break;
+    }
+    return out;
   }
 
   /** The error text if the result screen showed an error (empty string if none) */
@@ -1686,11 +1803,16 @@ export class WorkflowPage {
   // the location of that value shifted from `task.request_body` → `task.spec.request_body`.
   // If the viewer fails to read the new location, a base64 blob is exposed on screen as-is.
 
-  /** Select a workflow and press "View Workflow JSON" in the detail to open the viewer */
+  /**
+   * Select a workflow and press View JSON to open the viewer.
+   *
+   * Selecting a workflow opens Run Status, and View JSON lives there; the Details link the
+   * test used to press was removed when Run Status became the entry point.
+   */
   async openJsonViewer(name: string): Promise<void> {
     await this.revealWorkflow(name);
     await humanClick(this.rowByText(name));
-    const link = this.page.getByTestId('workflow-json-view').first();
+    const link = this.page.getByTestId('workflow-viewer-view-json-btn').first();
     await expect(link).toBeVisible({ timeout: 15_000 });
     // Scroll it into view and press it. It used to be opened with a DOM-level click because the
     // detail panel can sit outside the viewport - but that skips the pointer entirely, and a
@@ -1837,6 +1959,94 @@ export class WorkflowPage {
     await this.page.waitForTimeout(600);
   }
 
+  /**
+   * Drop a component from the palette onto an empty canvas.
+   *
+   * With no task yet there is nothing to drop beside, so the drop goes on the place the library
+   * shows while something is being dragged (`.sqd-placeholder`). It only appears once a drag has
+   * started, so it is looked up after the pointer is already moving.
+   */
+  async dropFromPaletteOnEmptyCanvas(component: string): Promise<void> {
+    // The library listens for mousedown on the item itself (`.sqd-toolbox-item`); pressing the
+    // list around it starts a text selection instead of a drag.
+    const item = this.page
+      .locator('.sqd-toolbox-item')
+      .filter({ hasText: new RegExp(`^\\s*${component}\\s*$`) })
+      .first();
+    await item.scrollIntoViewIfNeeded();
+    await expect(item, `팔레트에 "${component}" 가 없다`).toBeVisible({
+      timeout: 15_000,
+    });
+    const from = await item.boundingBox();
+    const area = await this.designer.boundingBox();
+    if (!from || !area) throw new Error('팔레트 항목이나 캔버스를 찾지 못했다');
+
+    await this.page.mouse.move(
+      from.x + from.width / 2,
+      from.y + from.height / 2,
+    );
+    await this.page.mouse.down();
+    const midX = area.x + area.width / 2;
+    const midY = area.y + area.height / 2;
+    for (let step = 1; step <= 8; step += 1) {
+      await this.page.mouse.move(
+        from.x + ((midX - from.x) * step) / 8,
+        from.y + ((midY - from.y) * step) / 8,
+        { steps: 2 },
+      );
+    }
+    const placeholder = this.designer.locator('.sqd-placeholder').first();
+    await expect(
+      placeholder,
+      '끌기 중에 놓을 자리가 나타나지 않았다',
+    ).toBeVisible({
+      timeout: 5_000,
+    });
+    const to = await placeholder.boundingBox();
+    if (!to) throw new Error('놓을 자리의 위치를 읽지 못했다');
+    await this.page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, {
+      steps: 6,
+    });
+    await this.page.mouse.up();
+    await this.page.waitForTimeout(600);
+  }
+
+  /** Names written on the tasks currently on the canvas. */
+  async canvasTaskNames(): Promise<string[]> {
+    // The tasks are SVG, which has no innerText - read the text nodes.
+    return this.designer
+      .locator('.sqd-step-task')
+      .evaluateAll(els => els.map(e => (e.textContent ?? '').trim()));
+  }
+
+  /** The error toast's text, once it shows. */
+  async errorToastText(): Promise<string> {
+    const toast = this.page
+      .locator('.p-toast-alert .alert-contents.alert')
+      .last();
+    await expect(toast).toBeVisible({ timeout: 15_000 });
+    return (await toast.innerText()).trim();
+  }
+
+  /** Start a new workflow from the list's Add. */
+  async startNewWorkflowFromList(): Promise<void> {
+    await humanClick(this.page.getByTestId('workflow-create'));
+    await expect(this.designer).toBeVisible({ timeout: 20_000 });
+  }
+
+  /** Press Save and leave the editor open - for the cases that must not save. */
+  async pressSave(): Promise<void> {
+    await humanClick(this.designerSaveButton);
+  }
+
+  get designerRoot(): Locator {
+    return this.designer;
+  }
+
+  get templateDropdown(): Locator {
+    return this.designerTemplateDropdown;
+  }
+
   /** Said in place of the button when nothing runs before this task. */
   get noEarlierTaskNote(): Locator {
     return this.page.getByTestId('wf-ref-none-available');
@@ -1933,11 +2143,35 @@ export class WorkflowPage {
       .evaluateAll(nodes => nodes.map(node => node.textContent?.trim() ?? ''));
   }
 
-  /** Typing a path in by hand, for anything the list does not cover. */
-  async enterReferenceByHand(taskName: string, path: string): Promise<void> {
-    await humanClick(this.referencePicker.locator('.rp-manual > summary'));
-    await this.page.getByTestId('wf-ref-manual-task').fill(taskName);
-    await this.page.getByTestId('wf-ref-path-input').fill(path);
+  /**
+   * Typing a reference in by hand, in the one-line form cm-cicada reads:
+   * `task` for the whole result, `task.$.path` for one value of it.
+   */
+  async enterReferenceByHand(reference: string): Promise<void> {
+    const box = this.page.getByTestId('wf-ref-manual-input');
+    if (!(await box.isVisible())) {
+      await humanClick(this.referencePicker.locator('.rp-manual > summary'));
+    }
+    await box.fill(reference);
+  }
+
+  /** The short note under the direct-entry box. */
+  get referenceManualHelp(): Locator {
+    return this.page.getByTestId('wf-ref-manual-help');
+  }
+
+  /** The "?" next to Body Parameters and the note it opens. */
+  get bodyHelpToggle(): Locator {
+    return this.page.getByTestId('wf-body-help-toggle');
+  }
+
+  get bodyHelp(): Locator {
+    return this.page.getByTestId('wf-body-help');
+  }
+
+  /** What hovering the purple button on a field shows. */
+  referenceAddHelp(field: string): Locator {
+    return this.referenceAdd(field).locator('.btn-ref-help');
   }
 
   /** The whole body coming from one earlier task. */

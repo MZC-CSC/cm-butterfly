@@ -1,3 +1,4 @@
+import { humanClick } from '../support/humanize';
 import { createBdd, DataTable } from 'playwright-bdd';
 import { test, expect } from '../support/fixtures';
 import { WorkflowPage } from '../pages/workflow.page';
@@ -168,6 +169,25 @@ When('{string} 태스크를 편집하면', async ({ page }, taskName: string) =>
   await new WorkflowPage(page).selectTaskInDesigner('', taskName);
 });
 
+When('속성 패널을 X 로 닫으면', async ({ page }) => {
+  await new WorkflowPage(page).closeTaskEditor();
+});
+
+When(
+  '캔버스에서 {string} 태스크를 다시 누르면',
+  async ({ page }, taskName: string) => {
+    await new WorkflowPage(page).clickTaskOnCanvas(taskName);
+  },
+);
+
+// The library only opens the panel when the selection changes, so clicking the task that
+// is still selected used to leave it closed (2026-12-01, found on the dev server).
+Then('속성 패널이 다시 열린다', async ({ page }) => {
+  await expect(new WorkflowPage(page).taskEditorPanel).toBeVisible({
+    timeout: 5_000,
+  });
+});
+
 // ── What may be taken from ───────────────────────────────────────────────────
 
 Then('가져올 앞선 태스크가 없다는 안내가 보인다', async ({ page }) => {
@@ -317,9 +337,74 @@ Then(
 
 Then('경로를 직접 적을 수 있다', async ({ page }) => {
   const wf = new WorkflowPage(page);
-  await wf.enterReferenceByHand('first_step', '$.result');
+  await wf.enterReferenceByHand('first_step.$.result');
   expect(await wf.referencePreview()).toBe('${first_step.$.result}');
 });
+
+/**
+ * "만약 참조를 "{text}" 로 직접 적으면" - one box, the same one-line form the engine reads.
+ * The picker must already be open (from a field, or from Take from an earlier task).
+ */
+When('참조를 {string} 로 직접 적으면', async ({ page }, text: string) => {
+  await new WorkflowPage(page).enterReferenceByHand(text);
+});
+
+Then('직접 적는 칸 아래에 지원하는 형식이 적혀 있다', async ({ page }) => {
+  const help = new WorkflowPage(page).referenceManualHelp;
+  await expect(help).toBeVisible();
+  await expect(help).toContainText('task_name');
+  await expect(help).toContainText('task_name.$.path');
+});
+
+When('본문 전체를 앞선 태스크에서 받도록 고르면', async ({ page }) => {
+  const wf = new WorkflowPage(page);
+  await wf.bodySourceWhole.click();
+  await expect(wf.referencePicker).toBeVisible({ timeout: 10_000 });
+});
+
+When('Body Parameters 의 도움말을 열면', async ({ page }) => {
+  await humanClick(new WorkflowPage(page).bodyHelpToggle);
+});
+
+Then('본문을 채우는 방법이 짧게 보인다', async ({ page }) => {
+  const help = new WorkflowPage(page).bodyHelp;
+  await expect(help).toBeVisible();
+  await expect(help).toContainText('Fill in fields');
+  await expect(help).toContainText('Take from an earlier task');
+  await expect(help.getByTestId('wf-body-help-guide')).toHaveAttribute(
+    'href',
+    /workflow-task-reference\.md/,
+  );
+});
+
+When('Body Parameters 의 도움말을 다시 누르면', async ({ page }) => {
+  await humanClick(new WorkflowPage(page).bodyHelpToggle);
+});
+
+Then('도움말이 닫힌다', async ({ page }) => {
+  await expect(new WorkflowPage(page).bodyHelp).toBeHidden();
+});
+
+/**
+ * A real pointer over the button - a dispatched mouseenter would also pass, and
+ * that is how a tooltip that never shows to a person gets through (DESIGN-MIRINAE 1.12).
+ */
+When(
+  '{string} 칸의 값 참조 버튼에 마우스를 올리면',
+  async ({ page }, field: string) => {
+    await new WorkflowPage(page).referenceAdd(field).hover();
+  },
+);
+
+Then(
+  '{string} 칸의 값 참조 설명이 바로 보인다',
+  async ({ page }, field: string) => {
+    // Short timeout on purpose: the browser's own title took seconds, which is the complaint.
+    await expect(new WorkflowPage(page).referenceAddHelp(field)).toBeVisible({
+      timeout: 1_000,
+    });
+  },
+);
 
 // ── A field filled from another task ─────────────────────────────────────────
 

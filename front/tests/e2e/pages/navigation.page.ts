@@ -13,14 +13,20 @@ import { openScreen } from '../support/navigate';
  *  - Source Computing     → /main/source-computing/source-services
  *  - Models               → /main/models/source-models
  *  - Workflow Management   → /main/workflow-management/workflows
- *  - Workload Operations   → /main/workload-operations/workloads
+ *  - Workload Operations   → /main/workload-operations/mci-wls
  */
 interface NavTarget {
   /** Landing URL to navigate to */
   path: string;
   /** URL regex for judging a successful load (based on the parent route) */
   urlPattern: RegExp;
-  /** Route name of the sidebar item that leads here (data-testid="menu-{id}") */
+  /**
+   * Route name of the sidebar item that leads here (data-testid="menu-{id}").
+   *
+   * An item, not the category. The category is only a heading in the sidebar and carries no
+   * testid, so pointing at it timed out - and the first category still passed, because a login
+   * already lands on its screen and nothing was clicked.
+   */
   menuId: string;
 }
 
@@ -33,7 +39,7 @@ function register(target: NavTarget, ...names: string[]) {
 register(
   {
     path: '/main/source-computing/source-services',
-    menuId: 'sourcecomputing',
+    menuId: 'sourceservices',
     urlPattern: /\/main\/source-computing/,
   },
   'Source Computing',
@@ -48,7 +54,7 @@ register(
 register(
   {
     path: '/main/models/source-models',
-    menuId: 'models',
+    menuId: 'sourcemodels',
     urlPattern: /\/main\/models/,
   },
   'Models',
@@ -59,7 +65,7 @@ register(
 register(
   {
     path: '/main/workflow-management/workflows',
-    menuId: 'workflowmanagement',
+    menuId: 'workflows',
     urlPattern: /\/main\/workflow-management/,
   },
   'Workflow Management',
@@ -70,8 +76,8 @@ register(
 );
 register(
   {
-    path: '/main/workload-operations/workloads',
-    menuId: 'workloadoperations',
+    path: '/main/workload-operations/mci-wls',
+    menuId: 'mciwls',
     urlPattern: /\/main\/workload-operations/,
   },
   'Workload Operations',

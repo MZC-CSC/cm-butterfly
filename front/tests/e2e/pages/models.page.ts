@@ -12,9 +12,9 @@ import { openScreen } from '../support/navigate';
  *   → When the screen changes, only this file needs fixing, and the Korean scenarios stay as they are.
  *
  * Screens covered (cm-damselfly models + cm-beetle recommendation):
- *   - source model list/detail  /main/models/source-models  (GetModels · CreateOnPremModel/UpdateOnPremModel)
- *   - target model list/detail  /main/models/target-models  (GetModels · CreateCloudModel)
- *   - recommend (modal)     RecommendVmInfraCandidates · Updateandgetestimatecost · GetProviderList/GetRegions
+ *   - source model list/detail  /main/models/source-models  (GetModels · CreateInfraModel/UpdateInfraModel)
+ *   - target model list/detail  /main/models/target-models  (GetModels · CreateInfraModel)
+ *   - recommend (modal)     RecommendInfraCandidates · Updateandgetestimatecost · GetProviderList/GetRegions
  *
  * ★ Cost protection: from the recommendation results, pick the *cheapest candidate* (lowest estimated monthly cost), and if needed verify the spec class (nano/small)
  *   is at or below maxClass. If the source is nano, recommendations also come out at nano/small class, and picking the cheapest candidate enforces low cost.
@@ -41,9 +41,22 @@ export class ModelsPage {
     // ★ 목록 표 안으로 한정한다 — 행은 화면 어디에 있든 role=row 로 잡히기 때문이다.
     //   같은 이름을 담은 요소가 표 밖에도 있으면 `.first()` 가 그 쪽을 집어, 클릭은 성공하는데
     //   아무 일도 일어나지 않는다. 소스 서비스 목록에서 실제로 그렇게 걸렸다. (2026-07-31)
+    //   행 전체 텍스트로 찾으면 이름을 *포함하는* 다른 행도 걸린다. 수집 결과를 저장하면 원본이
+    //   "{이름}-source" 소스 모델로 함께 저장되고, 목록에서 그 행이 먼저 나와 엉뚱한 모델을 잡는다.
+    //   그래서 *한 칸이 이름과 정확히 같은* 행만 잡는다. (2026-11-17)
+    //   그 "한 칸"은 이름 칸이어야 한다. 계획 모델 행의 Derived From 칸에는 원본 소스 모델 이름이
+    //   그대로 들어 있어, 목록이 최신순이 되자 원본을 찾으면 그 위의 계획 모델 행이 잡혔다.
+    //   이름은 선택 체크박스 다음, 두 번째 칸이다. (2026-11-24)
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return this.listTable
       .getByTestId(`model-row-${name}`)
-      .or(this.listTable.getByRole('row', { name }))
+      .or(
+        this.listTable.getByRole('row').filter({
+          has: this.page.locator('td:nth-child(2)', {
+            hasText: new RegExp(`^\\s*${escaped}\\s*$`),
+          }),
+        }),
+      )
       .first();
   }
 
@@ -83,7 +96,10 @@ export class ModelsPage {
     return this.listPagination.expectRowSomewhere(this.modelRow(name), name);
   }
 
-  /** Source model detail — "Custom & View Source Model" (entry to edit/save on-prem info) */
+  /**
+   * Source model detail — "View & Save as Planning Model" on a source model, "Custom & View Planning
+   * Model" on a planning model (entry to edit/save on-prem info; saving always creates a planning model)
+   */
   private get customViewSourceLink(): Locator {
     return this.page.getByTestId('source-detail-custom-view');
   }
@@ -91,6 +107,16 @@ export class ModelsPage {
   /** Source model detail — "View Recommended List" (entry to the recommend modal) */
   private get viewRecommendLink(): Locator {
     return this.page.getByTestId('source-detail-view-recommend');
+  }
+
+  /** Wrapper of the recommend link; carries why it is disabled (`data-disabled-reason`, empty when enabled) */
+  private get recommendReason(): Locator {
+    return this.page.getByTestId('source-detail-recommend-reason');
+  }
+
+  /** Detail header "Edit" (name/description) — offered on a planning model only */
+  private get detailEditButton(): Locator {
+    return this.page.getByTestId('source-detail-edit');
   }
 
   /** The SAVE button in the modal (CreateForm) — the save of Custom & View */
@@ -275,10 +301,16 @@ export class ModelsPage {
    * detail itself renders can say that.
    */
   private detailNameFor(name: string): Locator {
-    return this.page
-      .locator('.model-detail, [data-testid$="-detail"], .p-pane-layout')
-      .filter({ hasText: name })
-      .first();
+    return (
+      this.page
+        // Only the detail panel itself: a page-wide container also holds the list, whose rows carry the
+        // name too, so it would "prove" the detail follows a row it does not (2026-11-09).
+        .locator(
+          '[data-testid="source-model-detail"], [data-testid="target-model-detail"]',
+        )
+        .filter({ hasText: name })
+        .first()
+    );
   }
 
   /** Select the first model in the list (e.g. the latest source right after collection) */
@@ -298,14 +330,28 @@ export class ModelsPage {
    * (a full-page software recommendation). Taking whatever row is first lands on the software
    * screen when a software source happens to sort first, and the modal never appears.
    */
+  /**
+   * Select the first infra *planning* model. Recommendation starts from a planning model - a source
+   * model only offers to be saved as one - so a source row would leave the recommend link missing.
+   */
   async selectFirstInfraModel(): Promise<string> {
-    const row = this.listTable
+    const rows = this.listTable
       .locator('tbody tr')
       .filter({ hasText: 'OnPremiseModel' })
-      .first();
+      .filter({ hasText: 'Planning' });
+    const row = rows.first();
+    await expect(this.listTable).toBeVisible({ timeout: 15_000 });
+    // 첫 페이지에 없으면 다음 페이지도 본다 — 예전 작업에서 남은 모델이 앞쪽을 채우면
+    // 계획 모델이 뒤 페이지로 밀린다(2026-11-24, 그때는 첫 페이지만 보고 14건이 실패했다).
+    if (!(await row.isVisible().catch(() => false))) {
+      await this.listPagination.expectRowSomewhere(
+        row,
+        '인프라 계획 모델(OnPremiseModel · Planning) 행',
+      );
+    }
     await expect(
       row,
-      '인프라 소스 모델(OnPremiseModel) 행이 목록에 없다',
+      '인프라 계획 모델(OnPremiseModel · Planning) 행이 목록에 없다',
     ).toBeVisible({
       timeout: 15_000,
     });
@@ -314,13 +360,61 @@ export class ModelsPage {
     return name;
   }
 
+  /**
+   * A source model is read-only: the recommend link is shown but disabled, and hovering it explains
+   * that a planning model is needed. There is no Edit button.
+   *
+   * mirinae-style disabling is a class, not the `disabled` attribute, so isEnabled() would always
+   * say "enabled" (DESIGN-MIRINAE §1.6). Judged by the class, the reason the wrapper exposes, and
+   * the tooltip actually raised with the mouse.
+   */
+  async expectSourceModelReadOnly(name: string): Promise<void> {
+    await this.selectModel(name);
+    await expect(this.viewRecommendLink).toHaveClass(
+      /link-button-text--disabled/,
+      { timeout: 15_000 },
+    );
+    await expect(this.recommendReason).toHaveAttribute(
+      'data-disabled-reason',
+      /planning model/,
+    );
+    await this.page.mouse.move(0, 0);
+    await this.viewRecommendLink.hover();
+    await expect(
+      // A tooltip raised earlier stays hidden in the DOM - look only at the one showing now.
+      this.page.locator(
+        '.p-tooltip.disabled-reason-tooltip[aria-hidden="false"]',
+      ),
+    ).toContainText('planning model', { timeout: 10_000 });
+    await this.page.mouse.move(0, 0);
+    // Clicking a disabled link opens nothing.
+    await this.viewRecommendLink.click();
+    await expect(this.recommendModal).toHaveCount(0);
+    await expect(this.detailEditButton).toHaveCount(0);
+  }
+
+  /** A planning model offers recommendation and editing its name/description. */
+  async expectPlanningModelRecommendable(name: string): Promise<void> {
+    await this.selectModel(name);
+    await expect(this.viewRecommendLink).toBeVisible({ timeout: 15_000 });
+    await expect(this.viewRecommendLink).not.toHaveClass(
+      /link-button-text--disabled/,
+    );
+    await expect(this.recommendReason).toHaveAttribute(
+      'data-disabled-reason',
+      '',
+    );
+    await expect(this.detailEditButton).toBeVisible();
+  }
+
   // ───────────────────────────────────────────────────────────────────
-  // Save source (on-prem) model — CustomViewSourceModel (CreateOnPremModel)
+  // Save an edited source model — CustomViewSourceModel (CreateInfraModel, stage planning)
   // ───────────────────────────────────────────────────────────────────
 
   /**
-   * From the detail of an already-selected source model, open "Custom & View Source Model" and
-   * save the collected on-prem info as a source model with the given name.
+   * From the detail of an already-selected source model, open "View & Save as Planning Model" and
+   * save it under the given name. An infra model saved this way is a planning model derived from the
+   * selected one (cm-damselfly source -> planning).
    */
   async saveAsSourceModel(name: string): Promise<void> {
     await humanClick(this.customViewSourceLink);
@@ -329,8 +423,26 @@ export class ModelsPage {
     await humanClick(this.modelNameConfirmButton);
   }
 
+  /** The selected source/planning model's stage, as the detail shows it (Source | Planning). */
+  async expectSourceDetailStage(name: string, stage: string): Promise<void> {
+    await this.selectModel(name);
+    await expect(this.page.getByTestId('source-detail-stage')).toHaveText(
+      stage,
+      { timeout: 15_000 },
+    );
+  }
+
+  /** The selected planning model's parent - the source model it was derived from. */
+  async expectDerivedFrom(name: string, sourceName: string): Promise<void> {
+    await this.selectModel(name);
+    await expect(this.page.getByTestId('source-detail-parent')).toContainText(
+      sourceName,
+      { timeout: 15_000 },
+    );
+  }
+
   // ───────────────────────────────────────────────────────────────────
-  // Recommend → save target model (RecommendVmInfraCandidates + CreateCloudModel)
+  // Recommend → save target model (RecommendInfraCandidates + CreateInfraModel, stage target)
   // ───────────────────────────────────────────────────────────────────
 
   /** Open the recommend modal from the selected source model's detail */
@@ -468,7 +580,7 @@ export class ModelsPage {
   async runRecommendCapturingQuery(): Promise<Record<string, string>> {
     const requestPromise = this.page.waitForRequest(
       req =>
-        req.url().includes('cm-beetle/RecommendVmInfraCandidates') &&
+        req.url().includes('cm-beetle/RecommendInfraCandidates') &&
         req.method() === 'POST',
       { timeout: 30_000 },
     );
@@ -540,7 +652,7 @@ export class ModelsPage {
     if (minIndex < 0) {
       throw new Error(
         `추천 결과에 값이 모두 채워진 후보가 없음(후보 ${count}개 전부 불완전). ` +
-          `cm-beetle 추천 응답의 필드 범위를 소스레벨로 병행 검증 필요 — RecommendVmInfraCandidates가 빈 값을 반환하는 원인 확인.`,
+          `cm-beetle 추천 응답의 필드 범위를 소스레벨로 병행 검증 필요 — RecommendInfraCandidates가 빈 값을 반환하는 원인 확인.`,
       );
     }
 
@@ -679,7 +791,7 @@ export class ModelsPage {
         `추천 결과에 완전한(data-complete=true) 후보가 "${maxClass}" 급 이하로 없다 — ` +
           `후보 ${count}개 중 완전 ${completeCount}·불완전 ${incompleteCount}. ` +
           `완전 후보가 0개이면 문제는 프론트가 아니라 cm-beetle 추천 응답이 spec/image를 ` +
-          `채우지 못하는 것이므로 RecommendVmInfraCandidates 응답을 소스레벨로 병행 검증해야 한다.`,
+          `채우지 못하는 것이므로 RecommendInfraCandidates 응답을 소스레벨로 병행 검증해야 한다.`,
       );
     }
 
@@ -745,7 +857,7 @@ export class ModelsPage {
   }
 
   /**
-   * Save the recommendation result as a target SW model with the given name (CreateTargetSoftwareModel).
+   * Save the recommendation result as a target SW model with the given name (CreateSoftwareModel, stage target).
    *
    * SW save has a different success UX from infra save — on success only a toast appears and the save form closes (no confirm modal).
    * Previously it waited for a "Confirm" button just like infra, but SW has no such button, so it waited 15 seconds

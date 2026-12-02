@@ -6,59 +6,10 @@ import { ModelsPage } from '../pages/models.page';
 import { workflowData, testNamespace } from '../fixtures/test-data';
 import { uniqueName } from '../support/naming';
 import { scenarioState } from '../support/world';
-import {
-  getSessionToken,
-  resolveWorkflowIdByName,
-  waitWorkflowRunTerminal,
-} from '../support/apiWait';
+import { getSessionToken, resolveWorkflowIdByName } from '../support/apiWait';
+import { deleteWorkflowById } from '../support/seedWorkflow';
 
 const { Given, When, Then } = createBdd(test);
-
-/**
- * Wait for a just-run workflow to settle, by polling cm-cicada's result API instead of the screen.
- *
- * The list-based reveal already proved the workflow exists; here we resolve its id and poll
- * get-workflow-runs (mirroring the console's own workflowTracker) until the run kicked off at/after
- * `since` reaches a terminal state. That way the on-screen history / EC2 checks that follow verify an
- * already-settled run rather than racing it. Best-effort: if the id cannot be resolved or it does not
- * settle within the timeout, we just log and fall through to the existing screen waits.
- */
-async function awaitWorkflowRunViaApi(
-  page: import('@playwright/test').Page,
-  name: string,
-  since: number,
-  timeoutMs: number,
-): Promise<void> {
-  try {
-    const token = await getSessionToken(page);
-    const wfId = await resolveWorkflowIdByName({
-      request: page.request,
-      token,
-      name,
-    });
-    if (!wfId) {
-      console.warn(
-        `[apiWait] could not resolve workflow id for "${name}"; falling back to screen waits.`,
-      );
-      return;
-    }
-    const res = await waitWorkflowRunTerminal({
-      request: page.request,
-      token,
-      wfId,
-      since,
-      timeoutMs,
-    });
-    console.log(
-      `[apiWait] workflow run "${name}" (${wfId}) → state=${res.state || 'unknown'} terminal=${res.terminal}`,
-    );
-  } catch (e) {
-    console.warn(
-      '[apiWait] workflow-run poll failed; falling back to screen waits:',
-      (e as Error).message,
-    );
-  }
-}
 
 /**
  * Workflow management (cm-cicada) steps.
@@ -247,12 +198,16 @@ async function createAndRunMigrationWorkflow(
   await new Promise(r => setTimeout(r, 120_000));
 
   // 2) Run the created workflow from the list
-  const runSince = Date.now();
   await wf.runWorkflow(name);
 
-  // 2b) Confirm the run through cm-cicada's result API (not the screen). Infra provisioning happens
-  //     inside this workflow run, so waiting for it to settle here makes the EC2 check that follows fast.
-  await awaitWorkflowRunViaApi(page, name, runSince, 20 * 60_000);
+  // 2b) Wait on the Run Status screen until the run ends, as a person would. Infra provisioning
+  //     happens inside this run, so the EC2 check that follows looks at a settled result.
+  test.setTimeout(90 * 60_000);
+  const infraRunState = await wf.waitRunEndOnScreen(name, 20 * 60_000);
+  expect(
+    infraRunState,
+    `"${name}" 실행이 화면에서 ${infraRunState} 로 끝났다`,
+  ).toBe('success');
 
   // 3) On-screen verification that the run history entry exists (now already settled)
   await wf.selectWorkflow(name);
@@ -324,14 +279,12 @@ async function createAndRunSoftwareMigrationWorkflow(
   scenarioState.swRunStartedAt = Date.now();
   await wf.runWorkflow(name);
 
-  // Confirm the run through cm-cicada's result API rather than watching the run-viewer screen. The
-  // per-software outcome is judged later against cm-grasshopper (software.steps); this just settles
-  // the cicada run. Best-effort — the grasshopper step owns the long wait if this does not settle.
-  await awaitWorkflowRunViaApi(
-    page,
-    name,
-    scenarioState.swRunStartedAt,
-    20 * 60_000,
+  // Wait on the Run Status screen until the run ends. Whether each package installed is read
+  // afterwards from the result screen (View SW).
+  test.setTimeout(120 * 60_000);
+  const swRunState = await wf.waitRunEndOnScreen(name, 45 * 60_000);
+  expect(swRunState, `"${name}" 실행이 화면에서 ${swRunState} 로 끝났다`).toBe(
+    'success',
   );
 
   await wf.selectWorkflow(name);
@@ -472,6 +425,11 @@ Then('JSON 뷰어에 스크립트가 디코드되어 보인다', async ({ page }
   );
 });
 
+/** "그리고 소프트웨어 마이그레이션 결과 화면을 닫는다" — 메뉴를 가리는 결과 오버레이를 모두 닫는다. */
+When('소프트웨어 마이그레이션 결과 화면을 닫는다', async ({ page }) => {
+  await new WorkflowPage(page).closeSoftwareMigrationOverlays();
+});
+
 Then('화면을 {string} 이름으로 캡처한다', async ({ page }, name: string) => {
   await captureScreen(page, test.info(), name);
 });
@@ -493,5 +451,124 @@ When(
     );
     await wf.expectDesignerOpen();
     await wf.selectTaskInDesigner(workflowData.infraMigrationTask);
+  },
+);
+
+// ── Model lookup task of a workflow made from a target model ─────────────────
+//
+// The migrate_infra_workflow / migrate_software_workflow templates start with a cm-damselfly lookup
+// task. Since cm-damselfly 0.6.6 that lookup needs the kind of the model (modelType for an infra
+// model, modelStage for a software model), and cm-cicada 0.7.1 puts it in the template. The console
+// fills only the model id, so what is checked here is what the saved workflow will actually call:
+// the id of this target model and the template's query, read back from cm-cicada, and that the same
+// call answers with this model from cm-damselfly. Nothing is run, so no cloud resource is made.
+
+async function proxyPost(
+  page: import('@playwright/test').Page,
+  token: string,
+  op: string,
+  data: Record<string, unknown>,
+): Promise<any> {
+  const res = await page.request.post(`/api/${op}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  expect(
+    res.ok(),
+    `${op} 실패: ${res.status()} ${await res.text()}`,
+  ).toBeTruthy();
+  return (await res.json())?.responseData;
+}
+
+When(
+  '{string} 목표 모델로 워크플로우를 만들어 저장하면',
+  async ({ page }, targetModelName: string) => {
+    const models = new ModelsPage(page);
+    const wf = new WorkflowPage(page);
+    const name = `${workflowData.createNamePrefix}-lookup-${Date.now()}`;
+
+    await models.openWorkflowEditorFromTarget(uniqueName(targetModelName));
+    await wf.expectDesignerOpen();
+    await wf.fillWorkflowName(name);
+    await wf.saveWorkflow();
+    scenarioState.lookupWorkflowName = name;
+    scenarioState.lookupTargetModelName = uniqueName(targetModelName);
+  },
+);
+
+Then(
+  '저장된 워크플로우의 모델 조회 태스크가 그 목표 모델을 조회한다',
+  async ({ page }) => {
+    const wfName = scenarioState.lookupWorkflowName!;
+    const modelName = scenarioState.lookupTargetModelName!;
+    const token = await getSessionToken(page);
+    expect(token, '로그인 세션에서 access token을 찾지 못했다').not.toEqual('');
+
+    const wfId = await resolveWorkflowIdByName({
+      request: page.request,
+      token,
+      name: wfName,
+    });
+    expect(wfId, `저장한 워크플로우 "${wfName}" 를 찾지 못했다`).not.toEqual(
+      '',
+    );
+    try {
+      const models = await proxyPost(page, token, 'cm-damselfly/GetModels', {
+        queryParams: { modelStage: 'target' },
+      });
+      const target = (models ?? []).find(
+        (m: any) => m?.userModelName === modelName,
+      );
+      expect(
+        target,
+        `목표 모델 "${modelName}" 이 cm-damselfly 에 없다`,
+      ).toBeTruthy();
+      const isInfra = target.category === 'infra';
+      const expectedQuery = isInfra
+        ? { modelType: 'cloud' }
+        : { modelStage: 'target' };
+      const lookupComponent = isInfra
+        ? 'damselfly_task_get_cloud_infra_model'
+        : 'damselfly_task_get_target_software_model';
+
+      // Read the stored definition from the list: get-workflow also asks airflow, which has not parsed
+      // the new DAG yet right after saving.
+      const list = await proxyPost(page, token, 'cm-cicada/list-workflow', {});
+      const saved = (list ?? []).find((w: any) => w?.id === wfId);
+      const tasks = (saved?.data?.task_groups ?? []).flatMap(
+        (g: any) => g?.tasks ?? [],
+      );
+      const lookup = tasks.find(
+        (t: any) => t?.task_component === lookupComponent,
+      );
+      expect(
+        lookup,
+        `저장된 워크플로우에 ${lookupComponent} 태스크가 없다`,
+      ).toBeTruthy();
+      expect(
+        lookup.spec?.path_params?.id,
+        '조회 태스크가 이 목표 모델의 ID 를 담지 않았다',
+      ).toBe(target.id);
+      expect(
+        lookup.spec?.query_params,
+        '조회 태스크의 query 가 템플릿과 다르다',
+      ).toEqual(expectedQuery);
+
+      // The same call the task will make, through the console's proxy.
+      const got = await proxyPost(
+        page,
+        token,
+        isInfra
+          ? 'cm-damselfly/GetInfraModel'
+          : 'cm-damselfly/GetSoftwareModel',
+        { pathParams: { id: target.id }, queryParams: expectedQuery },
+      );
+      expect(
+        got?.id,
+        'cm-damselfly 가 그 조회로 이 목표 모델을 돌려주지 않았다',
+      ).toBe(target.id);
+    } finally {
+      await deleteWorkflowById({ request: page.request, token, id: wfId });
+    }
   },
 );
