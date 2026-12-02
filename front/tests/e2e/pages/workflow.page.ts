@@ -2215,4 +2215,78 @@ export class WorkflowPage {
     await humanClick(this.page.getByTestId('wf-broken-ref-close'));
     await expect(this.brokenReferenceNotice).toBeHidden({ timeout: 10_000 });
   }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Import / Export of a workflow as a JSON file
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Press Export in the open View JSON and save the download to `targetPath`.
+   * Judged by the file the browser actually received, not by the button.
+   */
+  async exportJsonFromViewer(targetPath: string): Promise<string> {
+    const viewer = this.page.getByTestId('workflow-json-viewer');
+    const button = viewer.getByTestId('json-editor-export');
+    await expect(button).toBeVisible({ timeout: 15_000 });
+    const [download] = await Promise.all([
+      this.page.waitForEvent('download', { timeout: 15_000 }),
+      humanClick(button),
+    ]);
+    await download.saveAs(targetPath);
+    return download.suggestedFilename();
+  }
+
+  /** Leave View JSON with Cancel. It covers the list, so buttons underneath cannot be pressed while it is open. */
+  async closeJsonViewer(): Promise<void> {
+    const cancel = this.page.getByTestId('workflow-json-viewer-cancel');
+    await humanClick(cancel);
+    await expect(this.page.getByTestId('workflow-json-viewer')).toBeHidden({
+      timeout: 15_000,
+    });
+  }
+
+  /** Press a button that opens the file picker and hand it `filePath`, as a person picking the file would. */
+  private async pickFileWith(button: Locator, filePath: string): Promise<void> {
+    await expect(button).toBeVisible({ timeout: 15_000 });
+    const [chooser] = await Promise.all([
+      this.page.waitForEvent('filechooser', { timeout: 15_000 }),
+      humanClick(button),
+    ]);
+    await chooser.setFiles(filePath);
+  }
+
+  /** Import on the workflow list. */
+  async importFromList(filePath: string): Promise<void> {
+    await this.pickFileWith(this.page.getByTestId('workflow-import'), filePath);
+  }
+
+  /** Import inside the workflow editor. */
+  async importInEditor(filePath: string): Promise<void> {
+    await this.pickFileWith(
+      this.page.getByTestId('workflow-editor-import'),
+      filePath,
+    );
+  }
+
+  get listImportProblem(): Locator {
+    return this.page.getByTestId('workflow-import-problem');
+  }
+
+  /** The "replace the canvas?" question. The modal wrapper's testid is not a visible element, so judge by its body. */
+  get importConfirmBody(): Locator {
+    return this.page.getByTestId('workflow-editor-import-confirm-body');
+  }
+
+  async answerImportConfirm(replace: boolean): Promise<void> {
+    await expect(this.importConfirmBody).toBeVisible({ timeout: 10_000 });
+    const modal = this.page
+      .locator('.p-button-modal')
+      .filter({ has: this.importConfirmBody });
+    // PButtonModal's own footer buttons.
+    const button = modal.locator(
+      replace ? '.confirm-button' : '.cancel-button',
+    );
+    await humanClick(button);
+    await expect(this.importConfirmBody).toBeHidden({ timeout: 10_000 });
+  }
 }
