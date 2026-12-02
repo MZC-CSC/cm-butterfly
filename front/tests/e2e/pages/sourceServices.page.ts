@@ -415,9 +415,9 @@ export class SourceServicesPage {
    * 개인키는 여러 줄이다. 줄바꿈은 *그대로 둔 채* 칸 전체를 따옴표로 감싼다 — CSV 규격이 따옴표 안의
    * 줄바꿈을 허용하고, 파싱을 맡은 서버도 그렇게 읽는다.
    *
-   * 줄바꿈을 `\n` 두 글자로 바꿔 넣던 때가 있었는데, 서버는 그걸 되돌리지 않는다. 키에 역슬래시와 n이
-   * 그대로 남아 SSH가 읽지 못하고, 등록은 조용히 성공한 뒤 연결만 failed 로 남았다 — 파일 임포트로
-   * 만든 그룹으로 수집까지 가 보지 않으면 드러나지 않는다.
+   * 줄바꿈을 `\n` 두 글자로 바꿔 넣던 때가 있었는데, 그때는 아무도 되돌리지 않아 키에 역슬래시와 n이
+   * 그대로 남았고, 등록은 조용히 성공한 뒤 연결만 failed 로 남았다. 2026-12-02 부터 화면이 등록 전에
+   * 줄바꿈으로 되돌린다(`소스연결-파일가져오기.feature`). 여기서는 여전히 실제 줄바꿈을 쓴다 — 표준 형태다.
    */
   async createSourceGroupImportingConnections(
     name: string,
@@ -1023,6 +1023,80 @@ export class SourceServicesPage {
 
   async expectSoftwareCollected(): Promise<void> {
     await expect(this.refineConvertButton).toBeVisible({ timeout: 120_000 });
+  }
+
+  // ───────────────────────── 연결 정보 파일 가져오기 — 오류 경로 ─────────────────────────
+
+  /** 새 그룹 창을 열고 이름을 넣은 뒤 연결 정보를 켠다. 파일 가져오기는 이 상태에서만 쓸 수 있다. */
+  async startGroupWithConnections(name: string): Promise<void> {
+    await humanClick(this.addGroupButton);
+    await humanFill(this.serviceNameInput, name);
+    await humanClick(this.withConnectionToggle);
+  }
+
+  /** Import Source Connection 을 눌러 파일을 고른다 — 사람이 파일 창에서 고르는 것과 같게. */
+  async importConnectionFile(fileName: string, content: string): Promise<void> {
+    const button = this.page.getByTestId('source-import-file');
+    const [chooser] = await Promise.all([
+      this.page.waitForEvent('filechooser', { timeout: 15_000 }),
+      humanClick(button),
+    ]);
+    await chooser.setFiles({
+      name: fileName,
+      mimeType: 'text/csv',
+      buffer: Buffer.from(content, 'utf-8'),
+    });
+  }
+
+  get importFileErrors(): Locator {
+    return this.page.getByTestId('source-import-file-errors');
+  }
+
+  get importCount(): Locator {
+    return this.page.getByTestId('source-import-count');
+  }
+
+  get importReplaceConfirm(): Locator {
+    return this.page.getByTestId('source-import-replace-confirm');
+  }
+
+  async answerImportReplace(replace: boolean): Promise<void> {
+    await humanClick(
+      this.page.getByTestId(
+        replace ? 'source-import-replace-ok' : 'source-import-replace-cancel',
+      ),
+    );
+    await expect(this.importReplaceConfirm).toBeHidden({ timeout: 10_000 });
+  }
+
+  /** 손으로 넣은 연결의 이름 목록 칸(입력이 막힌 칸). testid 는 감싼 요소와 input 양쪽에 붙는다. */
+  async connectionNamesShown(): Promise<string> {
+    return this.page
+      .locator('input[data-testid="source-service-connection-names"]')
+      .inputValue();
+  }
+
+  /** Go add Source Connection 으로 연결 하나를 넣고 그룹 창으로 돌아온다. */
+  async addConnectionByHand(conn: Connection): Promise<void> {
+    await humanClick(this.goAddConnectionButton);
+    await this.fillConnection(conn);
+    await humanClick(this.connApplyButton);
+  }
+
+  /**
+   * 등록 버튼을 눌러 *보내려던 요청 본문*을 돌려준다. 요청은 서버에 닿기 전에 끊는다 —
+   * 무엇이 실려 나가는지만 보면 되고, 그룹을 실제로 만들 필요가 없다.
+   */
+  async captureRegisterRequest(): Promise<any> {
+    let body: any = null;
+    await this.page.route('**/api/cm-honeybee/register-source-group', route => {
+      body = route.request().postDataJSON();
+      return route.abort();
+    });
+    await humanClick(this.groupConfirmButton);
+    await expect.poll(() => body, { timeout: 15_000 }).not.toBeNull();
+    await this.page.unroute('**/api/cm-honeybee/register-source-group');
+    return body;
   }
 }
 
