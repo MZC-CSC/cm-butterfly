@@ -2,7 +2,43 @@ import { createBdd } from 'playwright-bdd';
 import { test, expect } from '../support/fixtures';
 import { humanClick } from '../support/humanize';
 
-const { When, Then } = createBdd(test);
+const { Given, When, Then } = createBdd(test);
+
+/*
+  The collect step is decided by what cm-honeybee returns for each source group's refined infra.
+  Fixing that answer makes the step state independent of what the server happens to hold.
+*/
+const REFINED_INFRA = '**/api/cm-honeybee/get-infra-info-source-group-refined';
+
+async function answerRefinedInfra(
+  page: import('@playwright/test').Page,
+  nodes: unknown[],
+) {
+  await page.route(REFINED_INFRA, route =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        responseData: { onpremiseInfraModel: { nodes } },
+        status: { code: 200, message: 'OK' },
+      }),
+    }),
+  );
+}
+
+Given('아직 아무것도 수집하지 않은 상태다', async ({ page }) => {
+  await answerRefinedInfra(page, []);
+});
+
+Given('수집한 노드가 있는 상태다', async ({ page }) => {
+  await answerRefinedInfra(page, [{ hostname: 'e2e-collected-node' }]);
+});
+
+Then('수집 단계가 완료로 보인다', async ({ page }) => {
+  await expect(
+    page.getByTestId('migration-guide-step-collect'),
+  ).toHaveAttribute('data-step-state', 'done', { timeout: 20_000 });
+});
 
 /**
  * 진행 안내 — 완료 조건 표시와 도움말 튜토리얼 펼치기.
@@ -34,9 +70,12 @@ Then('도움말 상단에 완료 조건이 보인다', async ({ page }) => {
 });
 
 Then('도움말 상단에 지금까지 충족한 내용이 보인다', async ({ page }) => {
-  await expect(page.getByTestId('help-guided-progress')).toContainText('So far', {
-    timeout: 15_000,
-  });
+  await expect(page.getByTestId('help-guided-progress')).toContainText(
+    'So far',
+    {
+      timeout: 15_000,
+    },
+  );
 });
 
 /*
@@ -60,7 +99,9 @@ Then(
 When(
   '{string} 도움말 절차 {int} 의 제목을 누르면',
   async ({ page }, groupId: string, index: number) => {
-    await humanClick(page.getByTestId(`help-section-toggle-${groupId}-${index}`));
+    await humanClick(
+      page.getByTestId(`help-section-toggle-${groupId}-${index}`),
+    );
   },
 );
 
