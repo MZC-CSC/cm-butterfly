@@ -326,7 +326,7 @@ export class ModelsPage {
    * Select the first *infrastructure* source model (Migration Type `OnPremiseModel`).
    *
    * The list mixes infra and software sources, and their details offer different entries —
-   * infra has "View Recommended List" (the recommend modal), software has "Get Migration List"
+   * infra has "View Recommended List" (the recommend modal), software has "Recommend"
    * (a full-page software recommendation). Taking whatever row is first lands on the software
    * screen when a software source happens to sort first, and the modal never appears.
    */

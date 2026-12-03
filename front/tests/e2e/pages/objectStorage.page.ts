@@ -76,23 +76,30 @@ export class ObjectStoragePage {
     await expect(this.page.getByTestId('os-source-scan')).toBeVisible();
   }
 
+  /** 이행된 버킷 ID 목록. 화면을 다시 열어 새로 읽는다(목록 새로고침은 표의 도구 막대에 있다). */
   async migratedBucketIds(): Promise<string[]> {
-    await humanClick(this.page.getByTestId('os-migrated-refresh'));
+    await this.open();
     await expect(this.page.getByTestId('os-migrated-table')).toBeVisible();
-    return this.page
+    const ids = await this.page
       .getByTestId('os-migrated-table')
-      .locator('tbody tr[data-testid^="os-migrated-"]')
-      .evaluateAll(rows =>
-        rows.map(r =>
-          (r.getAttribute('data-testid') ?? '').replace('os-migrated-', ''),
+      .locator('[data-testid^="os-migrated-"][data-status]')
+      .evaluateAll(els =>
+        els.map(e =>
+          (e.getAttribute('data-testid') ?? '').replace('os-migrated-', ''),
         ),
       );
+    return ids;
+  }
+
+  /** 목록에서 그 버킷 행을 고른다(행 표식을 눌러 선택). */
+  private async selectMigrated(osId: string): Promise<void> {
+    await humanClick(this.page.getByTestId(`os-migrated-${osId}`));
   }
 
   async expectBucketEmpty(osId: string): Promise<void> {
-    await humanClick(this.page.getByTestId(`os-migrated-objects-${osId}`));
+    await this.selectMigrated(osId);
     await expect(this.page.getByTestId('os-migrated-objects')).toContainText(
-      'The bucket is empty',
+      'Empty',
       { timeout: 30_000 },
     );
   }
@@ -103,7 +110,8 @@ export class ObjectStoragePage {
    * 요청 본문으로 판정한다 — DESIGN-MIRINAE §2.3).
    */
   async deleteBucket(osId: string): Promise<void> {
-    await humanClick(this.page.getByTestId(`os-migrated-delete-${osId}`));
+    await this.selectMigrated(osId);
+    await humanClick(this.page.getByTestId('os-migrated-delete'));
     await humanClick(this.page.getByTestId('os-migrated-delete-option-force'));
     await expect(
       this.page.getByTestId('os-migrated-delete-option'),
@@ -202,13 +210,23 @@ export class ObjectStoragePage {
     const models = new ModelsPage(this.page);
     await models.gotoSourceModels();
     await models.selectModel(name);
+    // The bucket list sits in the Buckets tab beside Details.
+    await humanClick(this.page.getByRole('tab', { name: /^\s*Buckets\s*$/ }));
     const row = this.page
       .getByTestId('os-model-buckets')
       .getByTestId(`os-model-bucket-${bucket}`);
     await expect(row).toBeVisible({ timeout: 15_000 });
-    const cells = await row.locator('td').allInnerTexts();
-    expect(cells[1], '버저닝이 수집되지 않았다').toMatch(/^(on|off)$/);
-    expect(cells[5], '크기가 수집되지 않았다').not.toBe('-');
+    // The marker in the bucket's name cell carries the collected values it is judged by.
+    expect(
+      await row.getAttribute('data-versioning'),
+      '버저닝이 수집되지 않았다',
+    ).toMatch(/^(on|off)$/);
+    expect(
+      await row.getAttribute('data-size'),
+      '크기가 수집되지 않았다',
+    ).not.toBe('-');
+    // Back to Details: the steps that follow (recommend link, lineage) read that tab.
+    await humanClick(this.page.getByRole('tab', { name: /^\s*Details\s*$/ }));
   }
 
   /** 연결 목록에서 그 버킷 연결을 열고 Information 의 Collect 를 누른다. 수집한 설정이 그 자리에 보인다. */
@@ -308,20 +326,50 @@ export class ObjectStoragePage {
     await new RegionSelectControl(this.page, 'os-recommend-region').pick(
       region,
     );
+    // Before Recommend the Save button is locked; the window says what to do next.
+    await expect(this.page.getByTestId('os-recommend-next-step')).toBeVisible();
+    // The note names only what is turned off; it no longer says so for a provider that keeps all.
+    await expect(this.page.getByTestId('os-recommend-support')).toContainText(
+      provider,
+    );
+    await this.expectRecommendRowAligned();
     await humanClick(this.page.getByTestId('os-recommend-run'));
     await expect(this.page.getByTestId('os-recommend-table')).toBeVisible({
       timeout: 120_000,
     });
-    await humanFill(this.input('os-recommend-model-name'), targetModel);
-    await humanClick(this.confirmButton('os-recommend-save'));
-    await expect(this.page.getByTestId('os-recommend-saved')).toContainText(
-      'Saved',
-      { timeout: 30_000 },
+    // As on the infra and software recommendations: "Save as a Target Model" asks for the name
+    // (and description) in its own form, and saving closes the recommendation.
+    await humanClick(this.page.getByTestId('os-recommend-save'));
+    await humanFill(
+      this.page.locator(
+        'input[data-testid="model-name-input"], textarea[data-testid="model-name-input"]',
+      ),
+      targetModel,
     );
-    await humanClick(this.confirmButton('os-recommend-close'));
+    await humanClick(this.page.getByTestId('model-name-save'));
     await expect(this.page.getByTestId('os-recommend-body')).toHaveCount(0, {
-      timeout: 15_000,
+      timeout: 30_000,
     });
+  }
+
+  /**
+   * 추천 창의 Recommend 버튼이 공급자·리전 칸과 같은 높이에 있다.
+   * 칸의 아래 여백(도움말 자리) 때문에 버튼만 16px 내려가 있던 것을 다시 잡는다.
+   */
+  async expectRecommendRowAligned(): Promise<void> {
+    const region = await this.page
+      .getByTestId('os-recommend-provider')
+      .first()
+      .boundingBox();
+    const button = await this.page
+      .getByTestId('os-recommend-run')
+      .first()
+      .boundingBox();
+    expect(region && button, '추천 창의 칸 위치를 읽지 못했다').toBeTruthy();
+    expect(
+      Math.abs((region?.y ?? 0) - (button?.y ?? 0)),
+      'Recommend 버튼이 공급자·리전 칸과 같은 높이에 있지 않다',
+    ).toBeLessThanOrEqual(2);
   }
 
   /** 목표 모델 상세가 가리키는 계획 모델 ID (계보). */
@@ -375,6 +423,13 @@ export class ObjectStoragePage {
     nameSeed: string,
   ): Promise<void> {
     await this.openMigrate(targetModel);
+    // A valid prefix shows at once in the names the buckets will get ("mig" -> "mig-<name>").
+    const toCreate = this.page
+      .locator('[data-testid^="os-migrate-bucket-name-"]')
+      .first();
+    const recommendedName = ((await toCreate.textContent()) ?? '').trim();
+    await humanFill(this.input('os-migrate-name-seed'), 'mig');
+    await expect(toCreate).toHaveText(`mig-${recommendedName}`);
     await humanFill(this.input('os-migrate-name-seed'), nameSeed);
     await expect(
       this.page.getByTestId('os-migrate-name-seed-error'),

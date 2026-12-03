@@ -276,3 +276,11 @@ Then(
     await csp.expectCollectOpen('source-group-collect-infra-trigger');
   },
 );
+
+// Develop is out of the menu; the System group still holds Service Status.
+Then('System 메뉴에 Develop 이 없다', async ({ page }) => {
+  await expect(
+    page.getByText('Service Status', { exact: true }).first(),
+  ).toBeVisible();
+  await expect(page.getByText('Develop', { exact: true })).toHaveCount(0);
+});
