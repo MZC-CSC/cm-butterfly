@@ -195,8 +195,9 @@ watch(
   top: 0;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   margin: 0 0 12px;
   padding: 8px 12px;
   background-color: #f3f0ff;
@@ -206,42 +207,43 @@ watch(
   font-size: 13px;
 }
 .sqd-designer-setting-help {
-  position: relative;
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border: 1px solid #a78bfa;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid #c6c7f5;
   border-radius: 50%;
-  color: #6638b6;
+  background: #fff;
+  color: #4b4ddb;
   font-size: 11px;
   font-weight: 700;
-  line-height: 1;
-  cursor: help;
-  .sqd-designer-setting-layer {
-    display: none;
-    position: absolute;
-    top: calc(100% + 8px);
-    right: -4px;
-    width: 300px;
-    padding: 10px 12px;
-    background-color: #1f2937;
-    border-radius: 6px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
-    color: #f9fafb;
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 1.5;
-    text-align: left;
-    p + p {
-      margin-top: 6px;
-    }
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
+  &:hover,
+  &.on {
+    background: #eeeefc;
   }
-  &:hover .sqd-designer-setting-layer,
-  &:focus .sqd-designer-setting-layer {
-    display: block;
+}
+.sqd-designer-setting-box {
+  flex-basis: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d8dbe4;
+  border-radius: 6px;
+  background: #fafbfd;
+  color: #3d4655;
+  font-size: 11.5px;
+  line-height: 1.55;
+  p {
+    margin: 0;
+  }
+  ul {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    list-style: disc;
+  }
+  li + li {
+    margin-top: 3px;
   }
 }
 .sqd-designer-setting-option {

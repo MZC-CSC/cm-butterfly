@@ -76,31 +76,46 @@ function panelSettingsBar(): HTMLElement {
   label.appendChild(checkbox);
   label.appendChild(caption);
 
-  // The caption can only say *what* the switch does. What changes on the canvas, how to open
-  // the panel while it is off, and that it is kept per browser go in a layer on hover.
-  const help = document.createElement('span');
+  // The caption can only say *what* the switch does. Why someone would turn it off, how to
+  // open the panel while it is off, and where the choice is kept go in a help box, opened and
+  // closed with "?" like the Body Parameters help.
+  const help = document.createElement('button');
+  help.type = 'button';
   help.className = 'sqd-designer-setting-help';
   help.setAttribute('data-testid', 'wf-panel-auto-open-help');
-  help.setAttribute('tabindex', '0');
   help.setAttribute('aria-label', 'About this setting');
+  help.setAttribute('aria-expanded', 'false');
   help.textContent = '?';
-  const layer = document.createElement('div');
-  layer.className = 'sqd-designer-setting-layer';
-  layer.setAttribute('role', 'tooltip');
-  layer.setAttribute('data-testid', 'wf-panel-auto-open-layer');
+
+  const box = document.createElement('div');
+  box.className = 'sqd-designer-setting-box';
+  box.setAttribute('data-testid', 'wf-panel-auto-open-box');
+  box.hidden = true;
+  const lead = document.createElement('p');
+  lead.textContent =
+    "Sets whether the configuration panel opens by itself each time you select a task on the workflow canvas. The panel is where you view and edit a task's parameters.";
+  const list = document.createElement('ul');
   for (const line of [
-    'On: clicking a task on the canvas opens this configuration panel for that task.',
-    'Off: the panel stays closed when you click a task. Open it with the tab on its left edge.',
-    'This choice is kept in this browser only, not in the workflow.',
+    'On: selecting a task opens its configuration panel right away. Suited to building a workflow, where you fill in each task as you go.',
+    'Off: selecting a task only highlights it and the panel stays closed, so it does not cover the canvas. Suited to reviewing or rearranging the flow. Open the panel when you need it with the tab on its left edge.',
+    'The choice is saved in this browser (local storage), not in the workflow. It applies only to you, on this browser.',
   ]) {
-    const p = document.createElement('p');
-    p.textContent = line;
-    layer.appendChild(p);
+    const item = document.createElement('li');
+    item.textContent = line;
+    list.appendChild(item);
   }
-  help.appendChild(layer);
+  box.appendChild(lead);
+  box.appendChild(list);
+
+  help.addEventListener('click', () => {
+    box.hidden = !box.hidden;
+    help.classList.toggle('on', !box.hidden);
+    help.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+  });
 
   bar.appendChild(label);
   bar.appendChild(help);
+  bar.appendChild(box);
   return bar;
 }
 

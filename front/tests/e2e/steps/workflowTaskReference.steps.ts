@@ -208,6 +208,21 @@ When(
   },
 );
 
+When(/^자동 열기 설정의 도움말을 (?:다시 누르면|열면)$/, async ({ page }) => {
+  await page.getByTestId('wf-panel-auto-open-help').click();
+});
+
+Then('자동 열기 설정이 무엇을 정하는지 설명이 보인다', async ({ page }) => {
+  await expect(page.getByTestId('wf-panel-auto-open-box')).toBeVisible();
+  await expect(page.getByTestId('wf-panel-auto-open-box')).toContainText(
+    'configuration panel',
+  );
+});
+
+Then('자동 열기 설정의 설명이 닫힌다', async ({ page }) => {
+  await expect(page.getByTestId('wf-panel-auto-open-box')).toBeHidden();
+});
+
 Then('속성 패널이 열리지 않는다', async ({ page }) => {
   // Nothing announces "not opening" - give the click time to have its effect, then look.
   await page.waitForTimeout(1_500);
