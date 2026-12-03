@@ -188,6 +188,57 @@ Then('속성 패널이 다시 열린다', async ({ page }) => {
   });
 });
 
+// The auto-open switch heads every panel. It is a plain checkbox, but the verdict that counts is
+// the result: whether clicking a task opens the panel or not.
+Then(
+  '속성 패널 맨 위에 자동 열기 설정이 켜진 채로 보인다',
+  async ({ page }) => {
+    const wf = new WorkflowPage(page);
+    await expect(wf.panelSettings).toBeVisible();
+    await expect(wf.panelAutoOpen).toBeChecked();
+  },
+);
+
+When(
+  '속성 패널 맨 위에서 자동 열기를 끄고 패널을 X 로 닫으면',
+  async ({ page }) => {
+    const wf = new WorkflowPage(page);
+    await wf.setPanelAutoOpen(false);
+    await wf.closeTaskEditor();
+  },
+);
+
+When(/^자동 열기 설정의 도움말을 (?:다시 누르면|열면)$/, async ({ page }) => {
+  await page.getByTestId('wf-panel-auto-open-help').click();
+});
+
+Then('자동 열기 설정이 무엇을 정하는지 설명이 보인다', async ({ page }) => {
+  await expect(page.getByTestId('wf-panel-auto-open-box')).toBeVisible();
+  await expect(page.getByTestId('wf-panel-auto-open-box')).toContainText(
+    'configuration panel',
+  );
+});
+
+Then('자동 열기 설정의 설명이 닫힌다', async ({ page }) => {
+  await expect(page.getByTestId('wf-panel-auto-open-box')).toBeHidden();
+});
+
+Then('속성 패널이 열리지 않는다', async ({ page }) => {
+  // Nothing announces "not opening" - give the click time to have its effect, then look.
+  await page.waitForTimeout(1_500);
+  await expect(new WorkflowPage(page).taskEditorPanel).toBeHidden();
+});
+
+When(
+  '패널 토글로 속성 패널을 직접 열어 자동 열기를 다시 켜고 닫으면',
+  async ({ page }) => {
+    const wf = new WorkflowPage(page);
+    await wf.openEditorByToggle();
+    await wf.setPanelAutoOpen(true);
+    await wf.closeTaskEditor();
+  },
+);
+
 // ── What may be taken from ───────────────────────────────────────────────────
 
 Then('가져올 앞선 태스크가 없다는 안내가 보인다', async ({ page }) => {
