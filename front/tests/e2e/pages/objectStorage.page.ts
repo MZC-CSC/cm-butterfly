@@ -99,7 +99,7 @@ export class ObjectStoragePage {
   async expectBucketEmpty(osId: string): Promise<void> {
     await this.selectMigrated(osId);
     await expect(this.page.getByTestId('os-migrated-objects')).toContainText(
-      'The bucket is empty',
+      'Empty',
       { timeout: 30_000 },
     );
   }
