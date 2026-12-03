@@ -48,6 +48,9 @@ const { Given, When, Then } = createBdd(test);
  * ─────────────────────────────────────────────────────────────────────────────────────────────────
  */
 
+/** Port cm-ant's metric agent listens on; its precheck must reach it on the target. */
+const LOAD_AGENT_PORT = 5555;
+
 /** Port the load-test nginx listens on / the target security group opens (default 5555 via TEST_LOADTEST_PORT). */
 function loadTestPort(): number {
   const p = Number(workload.loadTest.port);
@@ -166,6 +169,9 @@ Given('생성된 워크로드의 부하테스트 포트를 개방한다', async 
   ).toBeTruthy();
 
   await openLoadTestPort(request, token, testNamespace.id, loadTestPort());
+  // cm-ant checks its metric agent on 5555 before it starts and fails the run if that port is
+  // closed. Scenarios that add 5555 in the model already have it; this one does not, so open it here.
+  await openLoadTestPort(request, token, testNamespace.id, LOAD_AGENT_PORT);
 });
 
 /** Run a command on the target node and return *stdout only* (the response also carries the command text, so don't match on that) */
