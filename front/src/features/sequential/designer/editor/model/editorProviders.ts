@@ -61,10 +61,6 @@ function panelSettingsBar(): HTMLElement {
   bar.className = 'sqd-designer-setting';
   bar.setAttribute('data-testid', 'wf-panel-settings');
 
-  const title = document.createElement('span');
-  title.className = 'sqd-designer-setting-title';
-  title.textContent = 'Panel';
-
   const label = document.createElement('label');
   label.className = 'sqd-designer-setting-option';
   const checkbox = document.createElement('input');
@@ -75,12 +71,36 @@ function panelSettingsBar(): HTMLElement {
     setAutoOpenPropertiesEnabled(checkbox.checked);
   });
   const caption = document.createElement('span');
-  caption.textContent = 'Open properties when a task is selected';
+  caption.textContent =
+    'Auto-open the configuration panel when a task is selected';
   label.appendChild(checkbox);
   label.appendChild(caption);
 
-  bar.appendChild(title);
+  // The caption can only say *what* the switch does. What changes on the canvas, how to open
+  // the panel while it is off, and that it is kept per browser go in a layer on hover.
+  const help = document.createElement('span');
+  help.className = 'sqd-designer-setting-help';
+  help.setAttribute('data-testid', 'wf-panel-auto-open-help');
+  help.setAttribute('tabindex', '0');
+  help.setAttribute('aria-label', 'About this setting');
+  help.textContent = '?';
+  const layer = document.createElement('div');
+  layer.className = 'sqd-designer-setting-layer';
+  layer.setAttribute('role', 'tooltip');
+  layer.setAttribute('data-testid', 'wf-panel-auto-open-layer');
+  for (const line of [
+    'On: clicking a task on the canvas opens this configuration panel for that task.',
+    'Off: the panel stays closed when you click a task. Open it with the tab on its left edge.',
+    'This choice is kept in this browser only, not in the workflow.',
+  ]) {
+    const p = document.createElement('p');
+    p.textContent = line;
+    layer.appendChild(p);
+  }
+  help.appendChild(layer);
+
   bar.appendChild(label);
+  bar.appendChild(help);
   return bar;
 }
 

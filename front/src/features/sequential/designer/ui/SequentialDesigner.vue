@@ -205,12 +205,44 @@ watch(
   color: #3b2a8a;
   font-size: 13px;
 }
-.sqd-designer-setting-title {
+.sqd-designer-setting-help {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid #a78bfa;
+  border-radius: 50%;
+  color: #6638b6;
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #6b5bd2;
+  line-height: 1;
+  cursor: help;
+  .sqd-designer-setting-layer {
+    display: none;
+    position: absolute;
+    top: calc(100% + 8px);
+    right: -4px;
+    width: 300px;
+    padding: 10px 12px;
+    background-color: #1f2937;
+    border-radius: 6px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+    color: #f9fafb;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.5;
+    text-align: left;
+    p + p {
+      margin-top: 6px;
+    }
+  }
+  &:hover .sqd-designer-setting-layer,
+  &:focus .sqd-designer-setting-layer {
+    display: block;
+  }
 }
 .sqd-designer-setting-option {
   display: flex;
