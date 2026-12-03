@@ -189,14 +189,38 @@ watch(
 }
 
 /* A preference row in the global settings panel (gear icon) */
+/* Panel settings bar - set apart from the panel content below it */
 .sqd-designer-setting {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  color: #374151;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  background-color: #f3f0ff;
+  border-bottom: 1px solid #d9d2fb;
+  border-radius: 4px;
+  color: #3b2a8a;
   font-size: 13px;
+}
+.sqd-designer-setting-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #6b5bd2;
+}
+.sqd-designer-setting-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
+  input {
+    accent-color: #6638b6;
+    cursor: pointer;
+  }
 }
 
 .source-template-workflow-edit-container {

@@ -667,6 +667,26 @@ export class WorkflowPage {
     await expect(this.taskEditor).toBeHidden({ timeout: 10_000 });
   }
 
+  /** The settings bar at the top of every properties panel. */
+  get panelSettings(): Locator {
+    return this.page.getByTestId('wf-panel-settings');
+  }
+
+  /** "Open properties when a task is selected" - a plain checkbox kept in the browser. */
+  get panelAutoOpen(): Locator {
+    return this.page.getByTestId('wf-panel-auto-open');
+  }
+
+  async setPanelAutoOpen(enabled: boolean): Promise<void> {
+    await this.panelAutoOpen.setChecked(enabled);
+  }
+
+  /** Open the properties panel with the library's own toggle, without selecting anything. */
+  async openEditorByToggle(): Promise<void> {
+    await humanClick(this.page.locator('.sqd-smart-editor-toggle').first());
+    await expect(this.panelSettings).toBeVisible({ timeout: 10_000 });
+  }
+
   /** Click a task on the canvas without assuming the panel will open. */
   async clickTaskOnCanvas(taskName: string): Promise<void> {
     await humanClick(
