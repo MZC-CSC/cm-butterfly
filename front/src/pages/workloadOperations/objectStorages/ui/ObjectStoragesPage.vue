@@ -4,9 +4,12 @@ import {
   PButtonModal,
   PRadio,
   PRadioGroup,
+  PTab,
   PTextInput,
+  PToolboxTable,
 } from '@cloudforet-test/mirinae';
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useToolboxTableModel } from '@/shared/hooks/table/toolboxTable/useToolboxTableModel';
 import {
   BucketDeleteOption,
   deleteMigratedBucket,
@@ -22,7 +25,13 @@ import { showErrorMessage, showSuccessMessage } from '@/shared/utils';
  * (Models > Target Models > an object storage target model > Migrate Buckets). The objects inside a bucket
  * are a data migration (cm-centipede) and are not moved here. cm-beetle's own direct flow,
  * kept for testing, is under System > Develop.
+ *
+ * Laid out like Infra Workloads: the list with its search, sorting and paging, a row picked to see
+ * its objects below. It was a plain table with per-row links, which looked unlike every other
+ * workload list. mirinae is kept on purpose until its removal is decided - the screens then change
+ * together (DESIGN-MIRINAE §3).
  */
+const pageName = 'Object Storages';
 const nsId = DEFAULT_NAMESPACE;
 
 function errorText(e: unknown, fallback: string) {
@@ -48,6 +57,45 @@ function formatBytes(bytes?: number) {
 
 // ── Migrated buckets ─────────────────────────────────────────────────────────
 const migrated = ref<IMigratedBucket[]>([]);
+
+const listModel = useToolboxTableModel<any>();
+listModel.tableOptions.multiSelect = false;
+listModel.tableOptions.sortBy = 'id';
+const LIST_FIELDS = [
+  { name: 'id', label: 'ID' },
+  { name: 'cspResourceName', label: 'Bucket in the cloud' },
+  { name: 'connectionName', label: 'Connection' },
+  { name: 'status', label: 'Status' },
+];
+listModel.tableState.fields = LIST_FIELDS as any;
+listModel.querySearchState.keyItemSet = [
+  { title: 'columns', items: LIST_FIELDS },
+];
+watch(migrated, list => {
+  listModel.tableState.selectIndex = [];
+  listModel.tableState.items = list.map(b => ({
+    id: b.id,
+    cspResourceName: b.cspResourceName || '-',
+    connectionName: b.connectionName || '-',
+    status: b.status || '-',
+  })) as any;
+});
+
+const selectedId = computed(() => {
+  const i = listModel.tableState.selectIndex[0];
+  return i === undefined
+    ? ''
+    : ((listModel.tableState.displayItems[i] as any)?.id ?? '');
+});
+watch(selectedId, id => {
+  if (id) handleShowObjects(id);
+  else migratedState.objectsFor = '';
+});
+
+const tabState = reactive({
+  activeTab: 'objects',
+  tabs: [{ name: 'objects', label: 'Objects' }],
+});
 const migratedState = reactive({
   loading: false,
   objectsFor: '',
@@ -126,89 +174,86 @@ onMounted(loadMigrated);
 </script>
 
 <template>
-  <div class="object-storages page" data-testid="object-storages-page">
-    <header class="page-header">
-      <p data-testid="object-storages-header">Object Storages</p>
+  <div
+    :class="`${pageName}-page page object-storages`"
+    data-testid="object-storages-page"
+  >
+    <header :class="`${pageName}-page-header`">
+      <p data-testid="object-storages-header">{{ pageName }}</p>
     </header>
-    <p class="intro">
-      Buckets migrated into the target cloud from an object storage target
-      model. The objects inside a bucket are moved by a data migration, which is
-      not part of this screen.
-    </p>
-    <section class="step" data-testid="os-step-migrated">
-      <div class="row">
-        <p class="subtitle">Buckets in namespace {{ nsId }}</p>
-        <p-button
-          style-type="tertiary"
-          icon-left="ic_refresh"
-          :loading="migratedState.loading"
-          data-testid="os-migrated-refresh"
-          @click="loadMigrated"
-        >
-          Refresh
-        </p-button>
-      </div>
-      <table class="table" data-testid="os-migrated-table">
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>Bucket in the cloud</th>
-            <th>Connection</th>
-            <th>Status</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="b in migrated"
-            :key="b.id"
-            :data-testid="`os-migrated-${b.id}`"
-            :data-status="b.status"
-          >
-            <td>{{ b.id }}</td>
-            <td>{{ b.cspResourceName || '-' }}</td>
-            <td>{{ b.connectionName || '-' }}</td>
-            <td>{{ b.status || '-' }}</td>
-            <td class="actions">
-              <button
-                type="button"
-                class="link"
-                :data-testid="`os-migrated-objects-${b.id}`"
-                @click="handleShowObjects(b.id)"
-              >
-                Objects
-              </button>
-              <button
-                type="button"
-                class="link danger"
-                :data-testid="`os-migrated-delete-${b.id}`"
-                @click="openDelete(b.id)"
-              >
-                Delete
-              </button>
-            </td>
-          </tr>
-          <tr v-if="!migrated.length && !migratedState.loading">
-            <td colspan="5" class="hint">No buckets migrated yet.</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div
-        v-if="migratedState.objectsFor"
-        class="result"
-        data-testid="os-migrated-objects"
+    <section :class="`${pageName}-page-body`" data-testid="os-step-migrated">
+      <p-toolbox-table
+        data-testid="os-migrated-table"
+        :items="listModel.tableState.displayItems"
+        :fields="listModel.tableState.fields"
+        :total-count="listModel.tableState.tableCount"
+        :loading="migratedState.loading"
+        :sortable="true"
+        :sort-by="listModel.tableOptions.sortBy"
+        :selectable="true"
+        :multi-select="false"
+        search-type="query"
+        :key-item-sets="listModel.querySearchState.keyItemSet"
+        :query-tag="listModel.querySearchState.queryTag"
+        :select-index.sync="listModel.tableState.selectIndex"
+        :page-size="listModel.tableOptions.pageSize"
+        @change="listModel.handleChange"
+        @refresh="loadMigrated"
       >
-        <p class="subtitle">Objects in {{ migratedState.objectsFor }}</p>
-        <p v-if="migratedState.objectsLoading" class="hint">Loading...</p>
-        <p v-else-if="!migratedState.objects.length" class="hint">
-          The bucket is empty.
-        </p>
-        <ul v-else>
-          <li v-for="o in migratedState.objects" :key="o.key || o.Key">
-            {{ o.key || o.Key }} ({{ formatBytes(o.size ?? o.Size) }})
-          </li>
-        </ul>
+        <template #toolbox-left>
+          <p-button
+            style-type="negative-secondary"
+            icon-left="ic_delete"
+            :disabled="!selectedId"
+            data-testid="os-migrated-delete"
+            @click="selectedId && openDelete(selectedId)"
+          >
+            Delete
+          </p-button>
+        </template>
+        <!-- Row marker, so a bucket is found by its ID rather than by its position. -->
+        <template #col-id-format="{ item }">
+          <span
+            :data-testid="`os-migrated-${item.id}`"
+            :data-status="item.status"
+            >{{ item.id }}</span
+          >
+        </template>
+      </p-toolbox-table>
+      <p
+        v-if="!selectedId"
+        class="flex justify-center text-gray-300 text-sm font-normal"
+      >
+        Select an item for more details.
+      </p>
+      <div v-else>
+        <p-tab v-model="tabState.activeTab" :tabs="tabState.tabs">
+          <template #objects>
+            <div class="tab-section-header">
+              <p :title="selectedId">{{ selectedId }}</p>
+            </div>
+            <div class="objects" data-testid="os-migrated-objects">
+              <p v-if="migratedState.objectsLoading" class="hint">Loading...</p>
+              <p v-else-if="!migratedState.objects.length" class="hint">
+                The bucket is empty.
+              </p>
+              <table v-else class="table">
+                <thead>
+                  <tr>
+                    <th>Key</th>
+                    <th>Size</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="o in migratedState.objects" :key="o.key || o.Key">
+                    <td>{{ o.key || o.Key }}</td>
+                    <td>{{ formatBytes(o.size ?? o.Size) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+        </p-tab>
       </div>
     </section>
 
@@ -270,6 +315,9 @@ onMounted(loadMigrated);
 .hint {
   font-size: 0.875rem;
   color: #6b7280;
+}
+.objects {
+  padding: 0 1rem 1.5rem;
 }
 .delete-options {
   display: flex;
