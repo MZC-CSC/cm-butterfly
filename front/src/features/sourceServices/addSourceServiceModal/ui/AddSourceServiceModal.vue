@@ -48,9 +48,10 @@ const state = reactive({
 
 // The group type is chosen here and fixes which connections the group takes (cm-honeybee
 // 0.6.4): on-premise groups are reached over SSH; a CSP group is the customer's cloud account,
-// read through its API with the credential entered here. File system, DBMS and MinIO groups are
-// collected by cm-honeybee as cm-centipede data migration models, which v0.7.0 does not cover,
-// so those types are shown but cannot be chosen, and say so on hover.
+// read through its API with the credential entered here. A MinIO group holds buckets read over
+// S3, collected as object storage like the buckets of a cloud account. File system and DBMS
+// groups are collected by cm-honeybee as cm-centipede data migration models, which v0.7.0 does
+// not cover, so those types are shown but cannot be chosen, and say so on hover.
 const sourceType = ref<SourceGroupTypeValue>(props.fixedType ?? 'onprem');
 const cspRequest = ref<ICspSourceGroupRequest | null>(null);
 const dataSourceRequest = ref<Record<string, any> | null>(null);
@@ -65,7 +66,7 @@ const sourceTypeOptions = [
   { value: 'csp', label: 'Cloud (CSP account)', unsupported: false },
   { value: 'fs', label: 'File system', unsupported: true },
   { value: 'db', label: 'DBMS', unsupported: true },
-  { value: 'minio', label: 'MinIO', unsupported: true },
+  { value: 'minio', label: 'MinIO', unsupported: false },
 ];
 
 watchEffect(() => {

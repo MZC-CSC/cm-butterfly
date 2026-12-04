@@ -60,7 +60,7 @@ Migration normally runs at the **Source Service level**, so every server in it m
 
 **Steps**
 
-1. Open **Source Computing → Source Services** and press **Add**. In **Add Source Service**, choose **Source Type: On-premise (SSH)** for servers reached over SSH (choose **Cloud (CSP account)** to collect from a cloud account instead), then name it and press **Add**.
+1. Open **Source Computing → Source Services** and press **Add**. In **Add Source Service**, choose **Source Type: On-premise (SSH)** for servers reached over SSH (choose **Cloud (CSP account)** to collect from a cloud account instead, or **MinIO** to collect the buckets of an S3-compatible store; MinIO buckets are added as connections with their endpoint and keys and collected with **Collect Object Storage**), then name it and press **Add**.
 2. On its **Connections** tab, add a connection for each source server — name, **IP address**, SSH port, user, and a password or private key.
    - To register many at once, import them from a CSV/Excel file — see [Bulk import of source connections](source-connection-bulk-import.md).
    - When a connection is registered, the platform connects to that server over SSH and **installs the collection agent**, then confirms it works. Collection is not possible unless this succeeds.

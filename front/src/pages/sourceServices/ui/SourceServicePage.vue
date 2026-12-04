@@ -21,7 +21,13 @@ import { GuidedStepBanner } from '@/features/guidedSetup';
 import CspConnectionModal from '@/widgets/source/sourceConnections/cspConnectionModal/ui/CspConnectionModal.vue';
 import CspConnectionEditModal from '@/widgets/source/sourceConnections/cspConnectionModal/ui/CspConnectionEditModal.vue';
 import { useSourceServiceStore } from '@/entities/sourceService/model/stores';
-import { isCspSourceGroup } from '@/entities/sourceService/model/types';
+import {
+  connectionTypeOf,
+  groupTypeOf,
+  isCspSourceGroup,
+  SourceGroupType,
+} from '@/entities/sourceService/model/types';
+import MinioConnectionModal from '@/widgets/source/sourceConnections/minioConnectionModal/ui/MinioConnectionModal.vue';
 
 const sourceConnectionName = ref<string>('');
 const multiSelectedConnectionIds = ref<string[]>([]);
@@ -43,6 +49,10 @@ const selectedService = computed(() =>
 );
 const isCspSelected = computed(() =>
   isCspSourceGroup(selectedService.value?.type),
+);
+// A MinIO source group holds S3 buckets, each registered with its own endpoint and keys.
+const isMinioSelected = computed(
+  () => groupTypeOf(selectedService.value?.type) === SourceGroupType.Minio,
 );
 
 const { isCollapsed, isGnbToolboxShown } = storeToRefs(sidebar);
@@ -72,7 +82,9 @@ const selectedConnection = computed(() =>
   sourceConnectionStore.getConnectionById(selectedConnectionId.value),
 );
 const isBucketConnection = computed(
-  () => selectedConnection.value?.resource_type === 'object_storage',
+  () =>
+    !!selectedConnection.value &&
+    connectionTypeOf(selectedConnection.value) === 'object_storage',
 );
 const serverConnectionTabs = [
   { name: 'information', label: 'Information' },
@@ -300,9 +312,15 @@ const data = computed(() => {
                         :connection-id="selectedConnectionId"
                         :connection-name="selectedConnection?.name ?? ''"
                         :description="selectedConnection?.description ?? ''"
-                        :bucket-name="selectedConnection?.resource_id ?? ''"
+                        :bucket-name="
+                          selectedConnection?.resource_id ||
+                          selectedConnection?.os_scan_bucket ||
+                          ''
+                        "
                         :provider-name="selectedService?.providerName"
                         :region-name="selectedService?.regionName"
+                        :endpoint="selectedConnection?.os_endpoint"
+                        :prefix="selectedConnection?.os_scan_prefix"
                       />
                       <SourceInformation
                         v-else
@@ -373,8 +391,17 @@ const data = computed(() => {
       />
     </div>
     <div class="relative z-70">
+      <minio-connection-modal
+        v-if="modalStates.addSourceConnection.open && isMinioSelected"
+        :source-service-id="selectedServiceId"
+        :connection-id="cspAddMode ? '' : selectedConnectionId"
+        :provider-name="selectedService?.providerName"
+        @update:is-modal-opened="handleConnectionModal"
+        @update:trigger="onConnectionsChanged"
+        @add="switchToCspAdd"
+      />
       <csp-connection-edit-modal
-        v-if="
+        v-else-if="
           modalStates.addSourceConnection.open && isCspSelected && cspEditing
         "
         :source-service-id="selectedServiceId"
