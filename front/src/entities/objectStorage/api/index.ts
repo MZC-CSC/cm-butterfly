@@ -25,7 +25,6 @@ const LIST_ARTIFACTS = 'cm-beetle/ListArtifacts';
 const CREATE_ARTIFACT = 'cm-beetle/CreateArtifact';
 const UPDATE_ARTIFACT = 'cm-beetle/UpdateArtifact';
 const DELETE_ARTIFACT = 'cm-beetle/DeleteArtifact';
-const COLLECT_BUCKET = 'cm-honeybee/import-infra';
 const COLLECT_GROUP_BUCKETS = 'cm-honeybee/Import-Bucket-Source-Group';
 const GET_BUCKET_REFINED = 'cm-honeybee/Get-Bucket-Info-Refined';
 const GET_BUCKET_META = 'cm-honeybee/get-data-info';
@@ -160,25 +159,6 @@ export function deleteMigratedBucket(
   return call<any>(DELETE, body);
 }
 
-/**
- * Collects a bucket connection of a cloud source service. cm-honeybee looks the bucket up in
- * the source account with the credential kept on the source service and stores its settings
- * (versioning, encryption, size, object count, tags; 0.6.4+).
- */
-export async function collectBucket(
-  sgId: string,
-  connId: string,
-  countObjects = true,
-) {
-  // count_objects (cm-honeybee 0.6.4, default true) lists every object to report the bucket's
-  // size and object count; off, a large bucket is collected quickly without those two values.
-  const res = await axiosInstance.post(COLLECT_BUCKET, {
-    pathParams: { sgId, connId },
-    queryParams: { count_objects: String(countObjects) },
-  });
-  return res.data?.responseData;
-}
-
 /** One connection's outcome in a group collect (cm-honeybee import/bucket and the like). */
 export interface IGroupCollectResult {
   connection_id: string;
@@ -187,7 +167,7 @@ export interface IGroupCollectResult {
 }
 
 /**
- * Collects every bucket connection of a cloud source service in one call (cm-honeybee
+ * Collects every bucket connection of a source service (cloud account or MinIO) in one call (cm-honeybee
  * import/bucket). Each connection reports its own outcome; one that fails does not stop the
  * others, and the call itself fails only when none was collected.
  */

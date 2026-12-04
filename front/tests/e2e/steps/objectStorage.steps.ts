@@ -173,8 +173,21 @@ When(
   },
 );
 
-When('그 버킷 연결의 정보에서 수집하면', async ({ page }) => {
-  await new ObjectStoragePage(page).collectFromConnection(testBucket());
+When(
+  '소스 서비스 상세에서 버킷을 수집하고 결과 창을 닫으면',
+  async ({ page }) => {
+    const os = new ObjectStoragePage(page);
+    await os.collectFromGroupDetail();
+    await os.closeCollectViewer();
+  },
+);
+
+When('그 버킷 연결의 정보를 열면', async ({ page }) => {
+  await new ObjectStoragePage(page).openBucketConnection(testBucket());
+});
+
+Then('연결 정보에는 버킷 수집 버튼이 없다', async ({ page }) => {
+  await new ObjectStoragePage(page).expectNoConnectionCollect();
 });
 
 Then('수집한 버킷 설정이 그 자리에 보인다', async ({ page }) => {
@@ -260,20 +273,24 @@ When('그 창에서 소스 모델로 저장하면', async ({ page }) => {
   await new ObjectStoragePage(page).saveFromCollectViewer(name);
 });
 
-// 버킷만 든 그룹에는 서버가 없으니 Collect SW 는 사유와 함께 잠긴다. Collect Infra 는 그룹
-// capabilities(isCollectInfra)를 그대로 따른다. cm-honeybee 는 지금 이 그룹에 true 를 주는데,
-// 수집하면 노드가 없어 결함으로 보고했다. 고쳐져 false 가 오면 이 단언이 실패하니 그때 잠김으로 바꾼다.
+// 버킷만 든 그룹에는 서버가 없으니 Collect Infra 와 Collect SW 는 사유와 함께 잠긴다. 버튼은 그룹
+// capabilities 를 그대로 따른다. cm-honeybee 0.7.0 까지는 이 그룹에 isCollectInfra=true 를 줘
+// 수집하면 노드가 없었고, 0.7.1 에서 고쳐졌다(cloud-migrator#45 [2]).
 Then(
-  '서버 연결이 없어 Collect SW 는 사유와 함께 잠기고 Collect Infra 는 열려 있다',
+  '서버 연결이 없어 Collect Infra 와 Collect SW 는 사유와 함께 잠긴다',
   async ({ page }) => {
     const csp = new CspSourcePage(page);
     await csp.openGroupDetailTab();
+    await csp.expectCollectReasonOnHover(
+      'source-group-collect-infra-trigger',
+      'source-group-collect-infra',
+      /No connection to collect the infra from/,
+    );
     await csp.expectCollectReasonOnHover(
       'source-group-collect-sw-trigger',
       'source-group-collect-sw',
       /No server \(VM\) connection/,
     );
-    await csp.expectCollectOpen('source-group-collect-infra-trigger');
   },
 );
 

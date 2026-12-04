@@ -69,15 +69,24 @@ export const CONNECTION_TYPES_BY_GROUP_TYPE: Record<
   csp: ['vm', 'k8s', 'object_storage', 'nlb', 'rdbms'],
   fs: [],
   db: [],
-  minio: [],
+  minio: ['object_storage'],
 };
 
+/** A MinIO connection has no resource type; the bucket it reads makes it object storage. */
 export function connectionTypeOf(connection: {
   resource_type?: string | null;
+  os_scan_bucket?: string | null;
 }): ConnectionResourceType {
+  if (!connection.resource_type && connection.os_scan_bucket) {
+    return 'object_storage';
+  }
   return ((connection.resource_type ?? '').toLowerCase() ||
     'vm') as ConnectionResourceType;
 }
+
+/** Endpoint rules of a MinIO connection by the group's provider (cm-honeybee resolveS3Endpoint). */
+export const MINIO_ENDPOINT_REQUIRED_PROVIDERS = ['onprem', 'openstack'];
+export const MINIO_ENDPOINT_IGNORED_PROVIDERS = ['azure'];
 
 /** Providers cm-honeybee accepts for minio and db groups (0.6.4, controller/provider.go). */
 export const DATA_SOURCE_PROVIDERS = [

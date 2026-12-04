@@ -19,6 +19,7 @@ import type {
   ISourceGroupCapabilities,
 } from '@/entities/sourceService/model/types';
 import {
+  connectionTypeOf,
   groupTypeOf,
   isCspSourceGroup,
   SOURCE_GROUP_TYPE_LABEL,
@@ -92,7 +93,7 @@ const infraModel = ref<any>(null);
   Collect SW reaches servers through the cm-honeybee agent (SSH): on-premise servers, and
   cloud VMs registered with SSH. Collect Infra also covers a cloud VM registered without SSH,
   whose infra cm-honeybee builds from the cloud's own information. Collect Object Storage
-  covers the buckets of a cloud source service. fs, db and minio groups hold data sources the
+  covers the buckets of a cloud source service and of a MinIO source service. fs and db groups hold data sources the
   console does not collect yet.
 
   The three buttons are unlocked by the group's `capabilities`, which cm-honeybee works out
@@ -128,25 +129,28 @@ const connectionKinds = ref({
   others: 0,
 });
 // The bucket connections Collect Object Storage collects.
+// File system, DBMS and MinIO groups hold no servers: the server collects stay locked there.
 const unsupportedGroupHint = computed(
   () =>
     `This is a ${
       SOURCE_GROUP_TYPE_LABEL[groupType.value] ?? groupType.value
-    } source service. The console does not collect this type yet.`,
+    } source service. It has no servers to collect.`,
 );
+// Each collect button opens on the group's capabilities alone; the group type only picks
+// the sentence that says why a button is locked.
 const infraCollectHint = computed(() => {
-  if (!isServerGroup.value) return unsupportedGroupHint.value;
   const caps = groupCapabilities.value;
   if (!caps) return READING_HINT;
-  return caps.isCollectInfra
-    ? ''
-    : 'No connection to collect the infra from in this source service.';
+  if (caps.isCollectInfra) return '';
+  return isServerGroup.value
+    ? 'No connection to collect the infra from in this source service.'
+    : unsupportedGroupHint.value;
 });
 const softwareCollectHint = computed(() => {
-  if (!isServerGroup.value) return unsupportedGroupHint.value;
   const caps = groupCapabilities.value;
   if (!caps) return READING_HINT;
   if (caps.isCollectSoftware) return '';
+  if (!isServerGroup.value) return unsupportedGroupHint.value;
   return isCspService.value && connectionKinds.value.vms.length > 0
     ? NO_SSH_VM_HINT
     : 'No server (VM) connection in this source service.';
@@ -173,16 +177,14 @@ function reportCollectFailure(what: string, e: unknown) {
   loadConnectionOutcomes();
 }
 const objectStorageHint = computed(() => {
-  if (!isCspService.value) {
-    return isServerGroup.value
-      ? 'Object storage is collected from a cloud source service.'
-      : unsupportedGroupHint.value;
-  }
   const caps = groupCapabilities.value;
   if (!caps) return READING_HINT;
-  return caps.isCollectObjectStorage
-    ? ''
-    : 'No object storage connection in this source service. Add buckets with Discover Buckets or from Connections.';
+  if (caps.isCollectObjectStorage) return '';
+  if (isCspService.value)
+    return 'No object storage connection in this source service. Add buckets with Discover Buckets or from Connections.';
+  return isServerGroup.value
+    ? 'Object storage is collected from a cloud source service.'
+    : 'No bucket connection in this source service. Add one from Connections.';
 });
 
 /*
@@ -492,14 +494,14 @@ async function loadConnectionOutcomes() {
       pathParams: { sgId: props.selectedServiceId },
     });
     const list = data.responseData?.connection_info ?? [];
-    const vms = list.filter((c: any) => (c.resource_type || 'vm') === 'vm');
+    const vms = list.filter((c: any) => connectionTypeOf(c) === 'vm');
     const buckets = list.filter(
-      (c: any) => c.resource_type === 'object_storage',
+      (c: any) => connectionTypeOf(c) === 'object_storage',
     );
     connectionKinds.value = {
       vms: vms.map((c: any) => c.name),
       sshVms: vms.filter((c: any) => !!c.ip_address).map((c: any) => c.name),
-      buckets: buckets.map((c: any) => c.resource_id),
+      buckets: buckets.map((c: any) => c.resource_id || c.os_scan_bucket),
       others: list.length - vms.length - buckets.length,
     };
     sourceServiceStore.mappingConnectionOutcomes(

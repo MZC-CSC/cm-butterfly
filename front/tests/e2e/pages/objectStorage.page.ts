@@ -229,23 +229,41 @@ export class ObjectStoragePage {
     await humanClick(this.page.getByRole('tab', { name: /^\s*Details\s*$/ }));
   }
 
-  /** 연결 목록에서 그 버킷 연결을 열고 Information 의 Collect 를 누른다. 수집한 설정이 그 자리에 보인다. */
-  async collectFromConnection(bucket: string): Promise<void> {
-    await this.expectBucketConnection(bucket);
+  /**
+   * 연결 목록에서 그 버킷 연결을 연다(CSP 버킷 연결은 이름이 곧 버킷이고, MinIO 연결은 이름을 따로 준다). Information 은 소스 서비스에서 마지막으로 수집한 결과를 읽어
+   * 보여 준다(연결 단위 버킷 수집은 없다). 수집돼 있으면 상태가 success 가 된다.
+   */
+  async openBucketConnection(
+    bucket: string,
+    connectionName = bucket,
+  ): Promise<void> {
+    await this.expectBucketConnection(connectionName);
     await humanClick(
       this.page
         .getByTestId('source-connection-list-table')
-        .getByRole('row', { name: new RegExp(bucket) })
+        .getByRole('row', { name: new RegExp(connectionName) })
         .first(),
     );
     await expect(this.page.getByTestId('bucket-collect-name')).toHaveText(
       bucket,
       { timeout: 15_000 },
     );
-    await humanClick(this.page.getByTestId('bucket-collect-run'));
     await expect(
       this.page.getByTestId('bucket-collect-status'),
-    ).toHaveAttribute('data-status', 'success', { timeout: 120_000 });
+    ).toHaveAttribute('data-status', 'success', { timeout: 60_000 });
+  }
+
+  async expectNoConnectionCollect(): Promise<void> {
+    await expect(this.page.getByTestId('bucket-collect')).toBeVisible();
+    await expect(this.page.getByTestId('bucket-collect-run')).toHaveCount(0);
+  }
+
+  /** 수집 결과 창을 Cancel 로 닫는다. */
+  async closeCollectViewer(): Promise<void> {
+    await humanClick(this.page.getByTestId('source-refine-cancel'));
+    await expect(this.page.getByTestId('source-refine-cancel')).toBeHidden({
+      timeout: 15_000,
+    });
   }
 
   async expectCollectedSettingsShown(): Promise<void> {
@@ -257,14 +275,12 @@ export class ObjectStoragePage {
     );
   }
 
-  /**
-   * 버킷 연결에서 수집하면 수집 결과 창이 바로 열린다(Collect Infra 와 같다). 그 창에서 Convert → Save 로
-   * 저장한다. 다시 수집하지 않는다.
-   */
+  /** 연결 정보의 Save as Source Model 로 수집 결과 창을 열고 Convert → Save 로 저장한다. 다시 수집하지 않는다. */
   async saveSourceModelFromConnection(
     bucket: string,
     name: string,
   ): Promise<void> {
+    await humanClick(this.page.getByTestId('bucket-collect-save-model'));
     await this.expectBucketInCollectViewer(bucket);
     await new SourceServicesPage(
       this.page,

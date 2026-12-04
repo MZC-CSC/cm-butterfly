@@ -65,13 +65,13 @@ const {
   typeFilterItems,
 } = useSourceConnectionListModel(() => props.selectedServiceId);
 
-// fs, db and minio groups take connections of their own kind, whose forms the console does
-// not have yet.
+// fs and db groups take connections of their own kind, whose forms the console does not have
+// yet. A MinIO group has its own connection form.
 const addConnectionHint = computed(() => {
   const t = groupTypeOf(
     sourceServiceStore.getServiceById(props.selectedServiceId)?.type,
   );
-  return ['fs', 'db', 'minio'].includes(t)
+  return ['fs', 'db'].includes(t)
     ? `${SOURCE_GROUP_TYPE_LABEL[t]} connections cannot be added from the console yet.`
     : '';
 });

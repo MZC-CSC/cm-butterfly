@@ -20,8 +20,8 @@ import {
  * derives the S3 endpoint from it on the providers in MINIO_REGION_REQUIRED_PROVIDERS and
  * requires it there; it drops them otherwise. So the form asks only for what is used:
  * nothing for a file system, the provider for a DBMS, and for MinIO the provider plus the
- * region when that provider needs one. Connections of these groups are added later, once the
- * console supports their forms.
+ * region when that provider needs one. MinIO buckets are added as connections once the
+ * source service is registered; file system and DBMS connections wait for their forms.
  */
 interface IProps {
   groupType: 'fs' | 'db' | 'minio';
@@ -121,8 +121,14 @@ watch(
         />
       </p-field-group>
       <p class="note" data-testid="data-source-note">
-        {{ SOURCE_GROUP_TYPE_LABEL[groupType] }} connections are added after the
-        console supports their forms.
+        <template v-if="groupType === SourceGroupType.Minio">
+          Add the buckets to read as connections after registering the source
+          service.
+        </template>
+        <template v-else>
+          {{ SOURCE_GROUP_TYPE_LABEL[groupType] }} connections are added after
+          the console supports their forms.
+        </template>
       </p>
     </p-pane-layout>
   </div>

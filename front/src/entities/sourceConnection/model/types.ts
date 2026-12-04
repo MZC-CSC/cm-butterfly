@@ -19,6 +19,12 @@ export interface ISourceConnectionInfo {
   resource_type?: string;
   resource_id?: string;
   zone?: string;
+  // Set on connections of a MinIO source group. The keys come back encrypted and are never shown.
+  os_access_type?: string;
+  os_endpoint?: string;
+  os_use_ssl?: boolean;
+  os_scan_bucket?: string;
+  os_scan_prefix?: string;
 }
 
 export interface ISourceInfraInfoResponse {

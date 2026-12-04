@@ -4,7 +4,6 @@ import { computed, reactive, watch } from 'vue';
 import {
   bucketUnreadItems,
   bucketUnreadItemsMessage,
-  collectBucket,
   getBucketMeta,
   getRefinedBucket,
 } from '@/entities/objectStorage/api';
@@ -14,24 +13,17 @@ import type {
 } from '@/entities/objectStorage/model/types';
 import MetaViewer from '@/widgets/source/sourceConnections/sourceConnectionDetail/metaViewer/ui/MetaViewer.vue';
 import { formatBytes } from '@/widgets/models/objectStorageBuckets/model/format';
-import {
-  formatDate,
-  showErrorMessage,
-  showInfoMessage,
-  toErrorMessage,
-} from '@/shared/utils';
+import { showInfoMessage, toErrorMessage } from '@/shared/utils';
 
 /**
- * Information of a bucket connection of a cloud source service. A bucket has no host,
- * port or credential of its own (the credential stays on the source service), so this
- * shows the bucket and its collect step in place of the server fields.
+ * Information of a bucket connection: a bucket of a cloud account, or a bucket a MinIO source
+ * service reads over S3. A bucket has no host or port of its own, so this shows the bucket and
+ * what was collected from it in place of the server fields.
  *
- * Collect Object Storage asks cm-honeybee to read the bucket from the source account
- * (import-infra runs the CSP lookup for every resource type), shows what was collected
- * (versioning, encryption, size and object count; cm-honeybee 0.6.4+) and opens the connection
- * viewer with what was collected, as Collect Infra does for a server: Convert gives the source
- * model and Save stores it as the source and planning models. Save as Source Model opens the
- * viewer again after it was closed.
+ * Buckets are collected per source service only: cm-honeybee collects them with import/bucket
+ * on the group and has no bucket collect for a single connection. So this tab does not collect;
+ * it reads what the last Collect Object Storage on the source service gave for this bucket
+ * (bucket/refined, per connection), and Save as Source Model opens the collect viewer on it.
  */
 interface IProps {
   sourceGroupId: string;
@@ -41,31 +33,21 @@ interface IProps {
   bucketName: string;
   providerName?: string;
   regionName?: string;
+  /** Set for a MinIO connection: where the bucket is read from. */
+  endpoint?: string;
+  prefix?: string;
 }
 const props = defineProps<IProps>();
 
 const state = reactive({
-  status: '' as '' | 'success' | 'failed',
+  status: '' as '' | 'success' | 'none' | 'failed',
   message: '',
-  collectedAt: '',
   saveOpen: false,
   meta: null as any,
   bucket: null as ISourceBucket | null,
   sourceCloud: undefined as ISourceObjectStorage['sourceCloud'],
-  collecting: false,
+  loading: false,
 });
-
-// A different connection starts from nothing collected.
-watch(
-  () => props.connectionId,
-  () => {
-    state.status = '';
-    state.message = '';
-    state.collectedAt = '';
-    state.meta = null;
-    state.bucket = null;
-  },
-);
 
 const statusView = computed(() => {
   if (state.status === 'success') return { theme: 'green', text: 'Collected' };
@@ -73,38 +55,20 @@ const statusView = computed(() => {
   return { theme: 'gray', text: 'Not collected' };
 });
 
-function refinedErrorText(e: any, fallback: string) {
-  const body = e?.response?.data?.responseData;
-  return body?.error || body?.message || toErrorMessage(e, fallback);
-}
-
-async function handleCollect() {
-  if (state.collecting) return;
-  state.collecting = true;
-  try {
-    await collectOnce();
-  } finally {
-    state.collecting = false;
-  }
-}
-
-async function collectOnce() {
+/*
+  What was collected for this bucket. cm-honeybee answers an error when nothing was collected
+  for the connection yet; that is shown as not collected with its reason, not as a failure of
+  the screen. Loaded again whenever another connection is shown.
+*/
+async function loadCollected() {
+  const connId = props.connectionId;
+  state.status = '';
   state.message = '';
+  state.meta = null;
   state.bucket = null;
+  state.loading = true;
   try {
-    await collectBucket(props.sourceGroupId, props.connectionId);
-  } catch (e) {
-    state.status = 'failed';
-    state.message = toErrorMessage(e, 'Could not collect the bucket.');
-    showErrorMessage('Error', state.message);
-    return;
-  }
-  // Collected only when the refined answer has this bucket; nothing is filled in otherwise.
-  try {
-    const refined = await getRefinedBucket(
-      props.sourceGroupId,
-      props.connectionId,
-    );
+    const refined = await getRefinedBucket(props.sourceGroupId, connId);
     const bucket = refined.sourceObjectStorages.find(
       b => b.bucketName === props.bucketName,
     );
@@ -113,26 +77,35 @@ async function collectOnce() {
         `The source service did not return bucket ${props.bucketName}.`,
       );
     }
-    const meta = await getBucketMeta(props.sourceGroupId, props.connectionId);
-    // A collect that read nothing already failed above; items read only in part are reported.
-    const unread = bucketUnreadItems(meta.data.responseData);
-    if (unread.length) {
-      showInfoMessage(
-        'Some settings were not read',
-        bucketUnreadItemsMessage(unread),
-      );
-    }
+    const meta = await getBucketMeta(props.sourceGroupId, connId);
+    if (props.connectionId !== connId) return;
     state.bucket = bucket;
     state.sourceCloud = refined.sourceCloud;
     state.meta = meta.data.responseData;
     state.status = 'success';
-    state.collectedAt = formatDate(new Date().toISOString());
-    state.saveOpen = true;
   } catch (e) {
-    state.status = 'failed';
-    state.message = refinedErrorText(e, 'Could not read the collected bucket.');
-    showErrorMessage('Error', state.message);
+    if (props.connectionId !== connId) return;
+    const body = (e as any)?.response?.data?.responseData;
+    state.status = 'none';
+    state.message =
+      body?.error ||
+      body?.message ||
+      toErrorMessage(e, 'Nothing has been collected for this bucket yet.');
+  } finally {
+    if (props.connectionId === connId) state.loading = false;
   }
+}
+watch(() => props.connectionId, loadCollected, { immediate: true });
+
+function openSave() {
+  const unread = bucketUnreadItems(state.meta);
+  if (unread.length) {
+    showInfoMessage(
+      'Some settings were not read',
+      bucketUnreadItemsMessage(unread),
+    );
+  }
+  state.saveOpen = true;
 }
 
 function onOff(value?: boolean) {
@@ -151,25 +124,27 @@ function onOff(value?: boolean) {
       <dd>Object Storage (bucket)</dd>
       <dt>Bucket</dt>
       <dd data-testid="bucket-collect-name">{{ bucketName }}</dd>
+      <template v-if="endpoint">
+        <dt>Endpoint</dt>
+        <dd data-testid="bucket-collect-endpoint">{{ endpoint }}</dd>
+        <dt>Prefix</dt>
+        <dd data-testid="bucket-collect-prefix">{{ prefix || '-' }}</dd>
+      </template>
       <dt>Source account</dt>
       <dd>{{ providerName || '-' }} / {{ regionName || '-' }}</dd>
       <dt>Collect Status</dt>
       <dd class="with-action">
-        <span data-testid="bucket-collect-status" :data-status="state.status">
+        <span
+          data-testid="bucket-collect-status"
+          :data-status="state.loading ? 'loading' : state.status"
+        >
           <p-status :theme="statusView.theme" :text="statusView.text" />
         </span>
-        <p-button
-          data-testid="bucket-collect-run"
-          style-type="tertiary"
-          size="sm"
-          :loading="state.collecting"
-          @click="handleCollect"
-        >
-          Collect Object Storage
-        </p-button>
+        <span class="hint">
+          Collected for the whole source service with Detail ▸ Collect Object
+          Storage
+        </span>
       </dd>
-      <dt>Collected At</dt>
-      <dd>{{ state.collectedAt || '-' }}</dd>
       <dt>Versioning</dt>
       <dd data-testid="bucket-collect-versioning">
         {{ state.bucket ? onOff(state.bucket.versioningEnabled) : '-' }}
@@ -195,13 +170,17 @@ function onOff(value?: boolean) {
           style-type="tertiary"
           size="sm"
           :disabled="state.status !== 'success'"
-          @click="state.saveOpen = true"
+          @click="openSave"
         >
           Save as Source Model
         </p-button>
       </dd>
     </dl>
-    <p v-if="state.message" class="error" data-testid="bucket-collect-error">
+    <p
+      v-if="state.message"
+      class="message"
+      data-testid="bucket-collect-message"
+    >
       {{ state.message }}
     </p>
 
@@ -244,9 +223,13 @@ function onOff(value?: boolean) {
   justify-content: space-between;
   gap: 0.75rem;
 }
-.error {
+.message {
   margin-top: 0.5rem;
   font-size: 0.875rem;
-  color: #dc2626;
+  color: #6b7280;
+}
+.hint {
+  font-size: 0.75rem;
+  color: #6b7280;
 }
 </style>
