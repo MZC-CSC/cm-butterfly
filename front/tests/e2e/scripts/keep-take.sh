@@ -17,6 +17,22 @@ set -euo pipefail
 #
 # 번호만으로는 무엇을 찍은 것인지 알 수 없다. 파일명에 내용을 붙여 두면 폴더만 봐도 읽힌다.
 seg_label() {
+  if [ "${SEG_TAG:-seg}" = "v7seg" ]; then
+    case "$1" in
+      1) SEG="v7seg1-소스서버등록-파일과직접" ;;
+      2) SEG="v7seg2-온프렘-클라우드A-인프라" ;;
+      3) SEG="v7seg3-온프렘-클라우드A-소프트웨어" ;;
+      3b) SEG="v7seg3b-클라우드A-소프트웨어확인" ;;
+      4) SEG="v7seg4-클라우드A소스-클라우드B-인프라" ;;
+      5) SEG="v7seg5-클라우드A-클라우드B-소프트웨어" ;;
+      5b) SEG="v7seg5b-클라우드B-소프트웨어확인" ;;
+      6) SEG="v7seg6-버킷-클라우드C" ;;
+      7) SEG="v7seg7-정리-인프라삭제" ;;
+      *) SEG="v7seg$1" ;;
+    esac
+    printf '%s' "$SEG"
+    return
+  fi
   case "${1#seg}" in
     1) SEG="seg1-로그인-마이그레이션가이드-도움말" ;;
     2) SEG="seg2-소스서비스등록-개별" ;;
@@ -41,7 +57,8 @@ SRC_DIR="$FRONT_DIR/test-results"
 # 회차마다 폴더를 가른다. 한 폴더에 계속 쌓으면 다시 찍을 때 앞 회차를 지우게 되고, 그러면 견줄
 # 대상이 없어진다 — 실제로 그렇게 한 벌을 잃었다.
 KEEP_ROOT="/home/ubuntu/mzc/ant/workflow/cmig-workflow/conf/private/E2E결과"
-KEEP_DIR="${KEEP_DIR:-$KEEP_ROOT/통합시나리오-v060-${E2E_TAKE_DIR:-$(date +%Y%m%d)}}"
+SCENARIO_LABEL="$([ "${SEG_TAG:-seg}" = v7seg ] && echo v070 || echo v060)"
+KEEP_DIR="${KEEP_DIR:-$KEEP_ROOT/통합시나리오-${SCENARIO_LABEL}-${E2E_TAKE_DIR:-$(date +%Y%m%d)}}"
 
 mkdir -p "$KEEP_DIR"
 

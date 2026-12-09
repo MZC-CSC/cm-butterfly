@@ -7,6 +7,7 @@ import { SourceServicesPage } from '../pages/sourceServices.page';
 import { ModelsPage } from '../pages/models.page';
 import { cspAccess, testBucket } from '../support/cspAccess';
 import { uniqueName } from '../support/naming';
+import { resolveParam } from '../support/scenarioParams';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -168,6 +169,20 @@ When(
       run.planningModel,
       access.provider,
       access.region,
+      run.targetModel,
+    );
+  },
+);
+
+// The integration scenario moves the bucket to a cloud of the run's choosing, not the source's.
+When(
+  '계획 모델에서 {string} {string} 로 추천받아 목표 모델로 저장하면',
+  async ({ page }, cspParam: string, regionParam: string) => {
+    run.targetModel = uniqueName('e2e-os-tgt');
+    await new ObjectStoragePage(page).recommendAndSaveTargetModel(
+      run.planningModel,
+      resolveParam(cspParam),
+      resolveParam(regionParam),
       run.targetModel,
     );
   },

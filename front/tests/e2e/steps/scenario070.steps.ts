@@ -1,0 +1,190 @@
+import { createBdd } from 'playwright-bdd';
+import type { APIRequestContext } from '@playwright/test';
+import { test, expect } from '../support/fixtures';
+import { scenarioState } from '../support/world';
+import { CspSourcePage } from '../pages/cspSource.page';
+import { SourceServicesPage } from '../pages/sourceServices.page';
+import { cspAccess } from '../support/cspAccess';
+import { recall, remember } from '../support/handoff';
+import { uniqueName } from '../support/naming';
+import { humanClick, humanFill } from '../support/humanize';
+import { getUser, testNamespace } from '../fixtures/test-data';
+import { resolveParam } from '../support/scenarioParams';
+
+/**
+ * Steps of the v0.7.0 integration scenario that the v0.6.0 one has no words for: taking the
+ * infrastructure a migration built and treating it as a *cloud* source, so it can be migrated
+ * again to another cloud (CSP -> CSP).
+ */
+const { Given, When, Then } = createBdd(test);
+
+async function apiToken(request: APIRequestContext): Promise<string> {
+  const u = getUser('cmiguser');
+  const res = await request.post('/api/auth/login', {
+    data: { request: { id: u.id, password: u.password } },
+  });
+  const body: any = await res.json();
+  return body?.responseData?.access_token ?? body?.access_token ?? '';
+}
+
+/**
+ * The cloud source service a run works from.
+ *
+ * Where the cloud's credential is ours, the run registers the service itself and a viewer sees it
+ * done. Where it is not - the consortium keeps its keys to itself and registers the service on our
+ * behalf - the run is told the service's name (TEST_CLOUD_SOURCE_<CSP>) and picks it up instead.
+ * Either way the run ends up with the same thing: a selected cloud source service for that cloud
+ * and region.
+ */
+Given(
+  '클라우드 소스 서비스 {string} 를 {string} {string} 로 준비한다',
+  async ({ page }, base: string, cspParam: string, regionParam: string) => {
+    const csp = resolveParam(cspParam);
+    const region = resolveParam(regionParam);
+    const sources = new SourceServicesPage(page);
+    const given = process.env[`TEST_CLOUD_SOURCE_${csp.toUpperCase()}`];
+
+    if (given) {
+      await sources.gotoCloud();
+      await sources.selectGroup(given);
+      scenarioState.sourceGroupName = given;
+      remember('cloud-source', given);
+      return;
+    }
+
+    const access = cspAccess();
+    expect(
+      access.provider,
+      `${csp} 의 크리덴셜이 없다 — 이 환경에서는 그 CSP 의 클라우드 소스 서비스를 미리 등록하고 ` +
+        `TEST_CLOUD_SOURCE_${csp.toUpperCase()} 로 이름을 넘긴다`,
+    ).toBe(csp);
+    const name = uniqueName(base);
+    const csps = new CspSourcePage(page);
+    await sources.gotoCloud();
+    await csps.openCspRegistration();
+    await csps.selectProvider(csp);
+    await csps.fill(name, { ...access, region });
+    await csps.register();
+    await csps.expectGroupShownAsCloud(name, { ...access, region });
+    await sources.selectGroup(name);
+    scenarioState.sourceGroupName = name;
+    remember('cloud-source', name);
+  },
+);
+
+Given('클라우드 소스 서비스를 선택한다', async ({ page }) => {
+  const name = scenarioState.sourceGroupName ?? recall('cloud-source');
+  expect(
+    name,
+    '클라우드 소스 서비스를 알 수 없다 — 그것을 준비하는 구간이 먼저 실행돼야 한다',
+  ).toBeTruthy();
+  const sources = new SourceServicesPage(page);
+  await sources.gotoCloud();
+  await sources.selectGroup(name!);
+  scenarioState.sourceGroupName = name!;
+});
+
+/**
+ * Add the node a track built as a connection of the cloud source service, with SSH.
+ *
+ * Without SSH the source collector reads only what the cloud reports about the VM, and the
+ * software collection stays locked. The node was made by cb-tumblebug, which also made its key
+ * pair and keeps the private key; the console has no screen that shows it, so it is read from
+ * there - the same key a person would have saved when the node was created. The user is the one
+ * cb-tumblebug set on the node (cb-user), not the source server's.
+ *
+ * The address is not typed: the add dialog takes the public IP the cloud reports for the VM.
+ * The node sits in a network of its own that the platform cannot reach privately, so the
+ * public address is the one that works (checked 2026-12-09).
+ */
+When(
+  '{string} 번 트랙이 만든 인프라의 노드를 SSH 접속 정보와 함께 연결로 추가한다',
+  async ({ page }, track: string) => {
+    const infraId = recall(`infra:${track}`);
+    expect(
+      infraId,
+      `${track} 번 트랙이 만든 인프라를 알 수 없다 — 그 인프라를 만드는 구간이 먼저 실행돼야 한다`,
+    ).toBeTruthy();
+
+    const token = await apiToken(page.request);
+    const headers = { Authorization: `Bearer ${token}` };
+    const nsId = testNamespace.id;
+    const infraRes = await page.request.post('/api/cm-beetle/GetInfra', {
+      headers,
+      data: { pathParams: { nsId, infraId } },
+    });
+    const infraBody: any = await infraRes.json().catch(() => ({}));
+    const infra =
+      infraBody?.responseData?.data ?? infraBody?.responseData ?? {};
+    const node = (infra.node ?? [])[0] ?? {};
+    const vmId: string = node.cspResourceId ?? '';
+    const user: string = node.nodeUserName ?? '';
+    const sshKeyId: string = node.sshKeyId ?? '';
+    expect(vmId, `${infraId} 의 노드에 CSP 자원 ID 가 없다`).not.toBe('');
+    expect(user, `${infraId} 의 노드에 접속 계정이 없다`).not.toBe('');
+
+    const keyRes = await page.request.post('/api/cb-tumblebug/GetSshKey', {
+      headers,
+      data: { pathParams: { nsId, sshKeyId } },
+    });
+    const keyBody: any = await keyRes.json().catch(() => ({}));
+    const privateKey: string =
+      (keyBody?.responseData ?? keyBody)?.privateKey ?? '';
+    expect(
+      privateKey,
+      `${sshKeyId} 의 개인키를 읽지 못했다 (HTTP ${keyRes.status()})`,
+    ).toContain('PRIVATE KEY');
+
+    const name = scenarioState.sourceGroupName ?? recall('cloud-source');
+    const sources = new SourceServicesPage(page);
+    await sources.selectGroup(name!);
+    const csp = new CspSourcePage(page);
+    await humanClick(page.getByRole('tab', { name: /Connections/i }));
+    await csp.openCspConnectionModal();
+    await csp.discoverAndPick(vmId);
+    await humanClick(page.getByTestId('csp-connection-with-ssh'));
+    await humanFill(
+      page.locator('input[data-testid="csp-connection-ssh-user"]'),
+      user,
+    );
+    // A key is pasted, not typed.
+    await page
+      .locator('textarea[data-testid="csp-connection-ssh-private-key"]')
+      .fill(privateKey);
+    await csp.addPickedResources();
+    await expect(
+      page.getByTestId('source-connection-list-table'),
+    ).toContainText(`vm-${vmId}`, { timeout: 60_000 });
+    remember(`cloud-node:${track}`, vmId);
+  },
+);
+
+/**
+ * Save what was collected from the cloud source service under a name of the run's own.
+ *
+ * The on-premise step names the models after the source group. A cloud source service the
+ * consortium registered keeps one fixed name across runs, so naming after it would collide on
+ * the second run.
+ */
+When(
+  '수집된 클라우드 소스 정보를 {string} 계획 모델로 저장한다',
+  async ({ page }, base: string) => {
+    const name = uniqueName(base);
+    await new SourceServicesPage(page).saveCollectedInfraAsSourceModel(name);
+    scenarioState.sourceModelName = `${name}-source`;
+    scenarioState.planningModelName = name;
+  },
+);
+
+Then(
+  '{string} 번 트랙의 노드가 클라우드 소스 연결로 수집 가능하다',
+  async ({ page }, track: string) => {
+    const vmId = recall(`cloud-node:${track}`);
+    const csp = new CspSourcePage(page);
+    await csp.openGroupDetailTab();
+    // SSH went through, so the software collection is open as well as the infra one.
+    await csp.expectCollectOpen('source-group-collect-infra-trigger');
+    await csp.expectCollectOpen('source-group-collect-sw-trigger');
+    expect(vmId).toBeTruthy();
+  },
+);

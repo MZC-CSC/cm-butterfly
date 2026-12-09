@@ -15,7 +15,15 @@ set -uo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Which scenario: the v0.6.0 one tags its segments @segN, the v0.7.0 one @v7segN.
+#   SEG_TAG=v7seg scripts/record-all.sh
+SEG_TAG="${SEG_TAG:-seg}"
+export SEG_TAG
+
 SEGMENTS=("$@")
+if [ "${#SEGMENTS[@]}" -eq 0 ] && [ "$SEG_TAG" = "v7seg" ]; then
+  SEGMENTS=(1 2 3 3b 4 5 5b 6 7)
+fi
 if [ "${#SEGMENTS[@]}" -eq 0 ]; then
   # 구간11 은 기본 목록에 넣지 않는다 — *이미 실패한 실행*이 있어야 성립하므로 늘 찍을 수 있는
   # 것이 아니다. 필요할 때 이름을 지정해 따로 찍는다:
@@ -79,7 +87,7 @@ scripts/check-env.sh || {
 # 아니다. 그래서 구간이 아니라 준비 단계에 둔다.
 echo
 echo "════════ 사전 작업 ════════"
-E2E_VIDEO=off npx playwright test --project=integration --grep "@prep" || {
+E2E_VIDEO=off npx playwright test --project=integration --grep "@prep" --grep-invert "$([ "$SEG_TAG" = v7seg ] && echo @v060 || echo @v070)" || {
   echo "사전 작업이 실패했지만 촬영은 계속한다 — 알림이 남아 있을 수 있다" >&2
 }
 
@@ -87,7 +95,7 @@ failed=()
 for seg in "${SEGMENTS[@]}"; do
   echo
   echo "════════ 구간 $seg ════════"
-  if npx playwright test --project=integration --grep "@seg${seg}\b"; then
+  if npx playwright test --project=integration --grep "@${SEG_TAG}${seg}\b"; then
     echo "구간 $seg 통과"
   else
     echo "구간 $seg 실패 — 영상은 남긴다(어디서 어긋났는지는 거기에만 있다)"

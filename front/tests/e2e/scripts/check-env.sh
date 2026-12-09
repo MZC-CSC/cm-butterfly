@@ -108,17 +108,21 @@ done
 # 실제로 `target-detail-custom-view` 를 있다고 가정하고 폴백만 걷어낸 적이 있다 — 소스 모델
 # 상세에는 있고 타깃 모델 상세에는 없던 식별자였다. 심기 전에 폴백부터 지운 순서가 틀렸다.
 SRC="$(cd "$(dirname "$0")/../../../src" && pwd)"
+# The workflow value-reference identifiers belong to the v0.6.0 scenario's segments. The v0.7.0
+# scenario (SEG_TAG=v7seg) does not open that editor, so it does not need them on screen.
+WF_REF_TESTIDS="wf-body-source-fields wf-body-source-whole wf-ref-pick-on-canvas
+  wf-ref-popover wf-ref-search wf-ref-preview wf-ref-typecheck
+  wf-ref-apply wf-ref-cancel wf-ref-path-input wf-ref-whole
+  wf-ref-invalid-summary wf-ref-manual-task wf-ref-whole-edit
+  wf-broken-ref-notice wf-broken-ref-close"
+[ "${SEG_TAG:-seg}" = "v7seg" ] && WF_REF_TESTIDS=""
 missing=""
 for t in target-detail-custom-view source-detail-custom-view target-custom-save \
          create-form-save help-title help-body help-toggle help-panel help-resizer \
          help-detach help-close help-header source-import-filename source-import-input \
          source-import-count migration-guide-page migration-guide-steps \
          notification-badge notification-item notification-confirm mci-list-table \
-         wf-body-source-fields wf-body-source-whole wf-ref-pick-on-canvas \
-         wf-ref-popover wf-ref-search wf-ref-preview wf-ref-typecheck \
-         wf-ref-apply wf-ref-cancel wf-ref-path-input wf-ref-whole \
-         wf-ref-invalid-summary wf-ref-manual-task wf-ref-whole-edit \
-         wf-broken-ref-notice wf-broken-ref-close; do
+         $WF_REF_TESTIDS; do
   grep -rq "\"$t\"" "$SRC" --include=*.vue 2>/dev/null || missing="$missing $t"
 done
 if [ -z "$missing" ]; then say "화면 식별자" "필요한 것 모두 있음"
