@@ -340,6 +340,64 @@ export class CspSourcePage {
     });
   }
 
+  /** Turn on SSH in the add dialog and fill the user and the key (the key is pasted). */
+  async enableSshForPicked(user: string, privateKey: string): Promise<void> {
+    await humanClick(this.page.getByTestId('csp-connection-with-ssh'));
+    await humanFill(
+      this.page.locator('input[data-testid="csp-connection-ssh-user"]'),
+      user,
+    );
+    await this.page
+      .locator('textarea[data-testid="csp-connection-ssh-private-key"]')
+      .fill(privateKey);
+  }
+
+  /**
+   * Open the edit dialog of a VM connection that has SSH and save it untouched. Returns the
+   * request body that went out, so the caller can check what the dialog sent.
+   *
+   * The user and the key are stored encrypted and come down that way. The dialog must open them
+   * empty and leave them out of the request unless typed - otherwise the ciphertext goes back as
+   * the user name and the SSH login breaks.
+   */
+  async saveVmEditUntouched(
+    connectionName: RegExp,
+  ): Promise<Record<string, unknown>> {
+    await humanClick(this.page.getByRole('tab', { name: /Connections/i }));
+    await humanClick(
+      this.page
+        .getByTestId('source-connection-list-table')
+        .getByRole('row', { name: connectionName })
+        .first(),
+    );
+    await humanClick(
+      this.page.getByTestId('source-connection-add-edit').first(),
+    );
+    await expect(this.page.getByTestId('csp-connection-edit-ssh')).toBeVisible({
+      timeout: 15_000,
+    });
+    const user = this.page.locator(
+      'input[data-testid="csp-connection-edit-ssh-user"]',
+    );
+    await expect(user).toHaveValue('');
+    await expect(user).toHaveAttribute('placeholder', /Leave blank/);
+    await expect(
+      this.page.locator(
+        'textarea[data-testid="csp-connection-edit-ssh-private-key"]',
+      ),
+    ).toHaveValue('');
+    const sent = this.page.waitForRequest(
+      r => /update-connection-info/i.test(r.url()),
+      { timeout: 30_000 },
+    );
+    await humanClick(this.page.getByTestId('csp-connection-edit-save'));
+    const body = JSON.parse((await sent).postData() ?? '{}');
+    await expect(this.page.getByTestId('csp-connection-edit-body')).toBeHidden({
+      timeout: 30_000,
+    });
+    return (body?.request ?? {}) as Record<string, unknown>;
+  }
+
   async addPickedResources(): Promise<void> {
     await humanClick(
       this.page.locator('button', {
