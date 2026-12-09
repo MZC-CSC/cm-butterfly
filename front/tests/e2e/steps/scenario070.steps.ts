@@ -3,6 +3,7 @@ import type { APIRequestContext } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
 import { scenarioState } from '../support/world';
 import { CspSourcePage } from '../pages/cspSource.page';
+import { WorkloadPage } from '../pages/workload.page';
 import { SourceServicesPage } from '../pages/sourceServices.page';
 import { cspAccess } from '../support/cspAccess';
 import { recall, remember } from '../support/handoff';
@@ -294,5 +295,42 @@ Then(
         r.status,
         `${r.software_name} 설치가 끝나지 않았거나 실패했다: ${r.status} ${r.error_message ?? ''}`,
       ).toBe('finished');
+  },
+);
+
+/**
+ * The infra detail names the models the infra came from.
+ *
+ * cm-beetle records the source and target model on the infra as labels, and the detail shows
+ * them by name. Right after a migration the screen used to show "-" or "(model not found)": the
+ * model list was read before the models existed, and cb-tumblebug reports a new infra as Running
+ * a while before its labels show in a lookup. The detail now reads again until they are there,
+ * so this waits for the names rather than reading them once.
+ */
+Then(
+  '{string} 번 트랙이 만든 인프라의 상세에 출처 모델이 이름으로 보인다',
+  async ({ page }, track: string) => {
+    const infraId = recall(`infra:${track}`);
+    expect(infraId, `${track} 번 트랙이 만든 인프라를 알 수 없다`).toBeTruthy();
+    const wl = new WorkloadPage(page);
+    await wl.gotoMci();
+    await wl.selectMci(infraId!);
+    // The step before may have left the Server tab open; the lineage is on the Detail tab.
+    await wl.openDetailTab();
+    const value = (key: string) =>
+      page
+        .locator('tr.def-row')
+        .filter({
+          has: page.locator('td.key', {
+            hasText: new RegExp(`^\\s*${key}\\s*$`),
+          }),
+        })
+        .locator('td.value-wrapper');
+    await expect(value('Source Model')).toContainText(/-source \(/, {
+      timeout: 120_000,
+    });
+    await expect(value('Source Model')).not.toContainText('model not found');
+    await expect(value('Target Model')).not.toContainText('model not found');
+    await expect(value('Target Model')).toContainText(/\(/);
   },
 );
