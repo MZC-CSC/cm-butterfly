@@ -964,8 +964,11 @@ export class SourceServicesPage {
 
   /** 수집된 소프트웨어를 damselfly 소스모델(SoftwareModel, "Basic")로 저장(인프라와 동일 팝업 흐름). */
   async saveCollectedSwAsSourceModel(name: string): Promise<void> {
-    await humanClick(this.refineConvertButton);
-    await humanClick(this.refineSaveButton);
+    // Several servers' packages make a large tree, and the viewer is still drawing it when the
+    // button appears - the click waits for the layout to settle (measured: past 15s for five).
+    await this.expectCollectViewerOpen();
+    await humanClick(this.refineConvertButton, { timeout: 180_000 });
+    await humanClick(this.refineSaveButton, { timeout: 180_000 });
     await humanFill(this.refineModelNameInput, name);
     await humanClick(this.refineModelNameConfirm);
     // 저장은 모델 두 개(소스 원본 → 계획 모델)를 차례로 만들고, 둘 다 끝나야 창이 닫힌다.

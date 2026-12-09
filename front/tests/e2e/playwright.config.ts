@@ -23,6 +23,19 @@ const testDir = defineBddConfig({
  */
 const includeCostly = process.env.E2E_INCLUDE_COSTLY === '1';
 
+// When a take is recorded from a virtual screen (scripts/record-x11.sh), the page is the screen
+// height less the browser chrome (tab strip and address bar, 87px here). A page as tall as the
+// screen pushes the bottom 87px off it - out of the take - while the browser still counts that
+// strip as visible, so nothing scrolls and buttons sitting there are recorded never being pressed.
+const x11Height = Number(process.env.E2E_X11_H || 0);
+const chromeHeight = Number(process.env.E2E_CHROME_H || 87);
+const recordingViewport = x11Height
+  ? {
+      width: Number(process.env.E2E_X11_W || 1920),
+      height: x11Height - chromeHeight,
+    }
+  : { width: 1920, height: 1080 };
+
 /**
  * ★ Evidence retention (on by default, disable with `E2E_EVIDENCE=0`)
  *
@@ -136,7 +149,7 @@ export default defineConfig({
       name: 'integration',
       use: {
         ...devices['Desktop Chrome'],
-        viewport: { width: 1920, height: 1080 },
+        viewport: recordingViewport,
         // Render at twice the pixels and record at 1080p.
         //
         // The recorder's bitrate is not ours to set - it comes out around 700 kbps at 1080p, which
