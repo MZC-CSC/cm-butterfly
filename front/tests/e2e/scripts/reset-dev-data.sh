@@ -48,7 +48,9 @@ for x in json.load(sys.stdin) or []:
     if stage not in order: continue
     if kind in ('CloudModel', 'OnPremiseModel'): path = 'infra-model/' + x['id']
     elif kind == 'SoftwareModel':                path = 'software-model/' + x['id'] + '?modelStage=' + stage
-    elif kind == 'objectStorageModel':           path = 'object-storage-model/' + x['id'] + '?modelStage=' + stage
+    # cm-damselfly writes it 'ObjectStorageModel'. Matched case-insensitively: a spelling slip here
+    # skips every bucket model without a word, and the run starts on a list it believes is empty.
+    elif (kind or '').lower() == 'objectstoragemodel': path = 'object-storage-model/' + x['id'] + '?modelStage=' + stage
     elif kind == 'RDBMSModel':                   path = 'rdbms-model/' + x['id'] + '?modelStage=' + stage
     else:                                        continue
     rows.append((order[stage], path))

@@ -1,3 +1,4 @@
+import { preferredSpecs, resolveParam } from '../support/scenarioParams';
 import { Page } from '@playwright/test';
 import { createBdd } from 'playwright-bdd';
 import { test, expect } from '../support/fixtures';
@@ -300,7 +301,14 @@ function specLabel(spec?: string): string {
  */
 When(
   '{string} {string} 로 타깃 인프라를 추천받아 {string} 타깃 모델로 저장하면',
-  async ({ page }, csp: string, region: string, modelName: string) => {
+  async (
+    { page },
+    cspParam: string,
+    regionParam: string,
+    modelName: string,
+  ) => {
+    const csp = resolveParam(cspParam);
+    const region = resolveParam(regionParam);
     const models = new ModelsPage(page);
     // Saving the collected result leaves you on the source *services* screen. The recommendation
     // starts from the source model's own detail, so go there and open the model first.
@@ -322,7 +330,10 @@ When(
       Number(process.env.TEST_RECOMMEND_LIMIT || 20),
     );
     await models.runRecommend();
-    const picked = await models.selectCompleteCandidate(targetSpec.maxClass);
+    const picked = await models.selectCompleteCandidate(
+      targetSpec.maxClass,
+      preferredSpecs(csp),
+    );
     scenarioState.lastRecommendedSpec = picked.spec;
     await models.saveAsTargetModel(
       uniqueName(modelName),
@@ -1641,6 +1652,8 @@ When(
     const wl = new WorkloadPage(page);
     await wl.gotoMci();
     await wl.selectMci(infraId);
+    // The detail opens on its Detail tab; the server cards are on the Server tab.
+    await wl.openServerTab();
     await wl.selectNode('');
   },
 );

@@ -738,9 +738,45 @@ export class ModelsPage {
    */
   async selectCompleteCandidate(
     maxClass: string,
+    preferred: string[] = [],
   ): Promise<{ spec: string; monthlyPrice: number }> {
     const rows = this.recommendRows;
     const count = await rows.count();
+
+    // A spec the framework's own tests went through comes first, in the order given. Only a
+    // complete candidate counts, and the cost cap does not apply - the list itself is the cap.
+    for (const want of preferred.map(s => s.toLowerCase())) {
+      for (let i = 0; i < count; i++) {
+        const complete =
+          (await rows
+            .nth(i)
+            .locator('[data-testid="recommend-candidate"]')
+            .first()
+            .getAttribute('data-complete')
+            .catch(() => null)) === 'true';
+        if (!complete) continue;
+        const text = (
+          await rows.nth(i).locator('td, [role="cell"]').allInnerTexts()
+        )
+          .map(t => t.trim())
+          .join(' ');
+        const tokens = text.toLowerCase().split(/\s+/);
+        if (!tokens.includes(want)) continue;
+        await humanClick(rows.nth(i));
+        const priceMatch = text.match(/([\d.]+)\s*\/\s*mon/i);
+        console.log(`[recommend] selected a tested spec: ${want}`);
+        return {
+          spec: want,
+          monthlyPrice: priceMatch ? parseFloat(priceMatch[1]) : 0,
+        };
+      }
+    }
+    if (preferred.length) {
+      console.log(
+        `[recommend] none of the tested specs (${preferred.join(', ')}) came back complete - picking by class`,
+      );
+    }
+
     let bestIndex = -1;
     let bestRank = -1;
     let bestSpec = '';
