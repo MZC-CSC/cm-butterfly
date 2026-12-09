@@ -106,6 +106,32 @@ Then(
   },
 );
 
+// The VM need not be reachable: the dialog under test is about what it keeps and what it sends.
+When(
+  '그 서비스의 연결 추가에서 시험용 VM 을 SSH 정보와 함께 고른다',
+  async ({ page }) => {
+    await new SourceServicesPage(page).selectGroup(groupName);
+    const csp = new CspSourcePage(page);
+    await page.getByRole('tab', { name: /Connections/i }).click();
+    await csp.openCspConnectionModal();
+    pickedVm = await csp.discoverAndPick(testVm());
+    const key = process.env.TEST_SOURCE_PRIVATE_KEY ?? '';
+    expect(key, 'TEST_SOURCE_PRIVATE_KEY 가 없다').toContain('PRIVATE KEY');
+    await csp.enableSshForPicked('ubuntu', key);
+  },
+);
+
+Then(
+  '그 연결을 수정 창에서 그대로 저장하면 사용자·개인키는 비어 열리고 요청에서 빠진다',
+  async ({ page }) => {
+    const sent = await new CspSourcePage(page).saveVmEditUntouched(
+      new RegExp(`vm-${testVm()}`),
+    );
+    expect(sent).not.toHaveProperty('user');
+    expect(sent).not.toHaveProperty('private_key');
+  },
+);
+
 When('추가하면', async ({ page }) => {
   await new CspSourcePage(page).addPickedResources();
 });
