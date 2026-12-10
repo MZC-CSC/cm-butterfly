@@ -51,6 +51,25 @@ export class CspSourcePage {
     return new RegionSelectControl(this.page, 'csp-source-region');
   }
 
+  /** 존 칸. 고른 존은 표시 문구가 아니라 루트의 `data-value` 로 판정한다. */
+  private get zoneRoot(): Locator {
+    return this.page.getByTestId('csp-source-zone');
+  }
+
+  async zoneValue(): Promise<string> {
+    return (await this.zoneRoot.getAttribute('data-value')) ?? '';
+  }
+
+  /** 고른 리전의 존 목록에서 첫 번째 존을 고르고 그 이름을 돌려준다. */
+  async pickFirstZone(): Promise<string> {
+    await expect(this.zoneRoot).toBeVisible({ timeout: 15_000 });
+    const control = new RegionSelectControl(this.page, 'csp-source-zone');
+    const [zone] = await control.allOptions();
+    if (!zone) throw new Error('고른 리전에 존이 없다');
+    await control.pick(zone);
+    return zone;
+  }
+
   private get resourceList(): Locator {
     return this.page.getByTestId('csp-connection-resource-list');
   }
@@ -174,13 +193,14 @@ export class CspSourcePage {
   async expectGroupShownAsCloud(
     name: string,
     access: CspAccess,
+    regionName: string = access.region,
   ): Promise<void> {
     const row = this.page
       .getByTestId('source-group-list-table')
       .getByRole('row', { name: new RegExp(name) })
       .first();
     await expect(row).toContainText(
-      `Cloud (${access.provider} / ${access.region})`,
+      `Cloud (${access.provider} / ${regionName})`,
       { timeout: 30_000 },
     );
   }

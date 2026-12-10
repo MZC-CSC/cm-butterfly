@@ -73,6 +73,61 @@ Then('목록에 클라우드 유형으로 보인다', async ({ page }) => {
   await new CspSourcePage(page).expectGroupShownAsCloud(groupName, cspAccess());
 });
 
+// 존은 선택 항목이다. cm-honeybee 는 리전을 "<리전>/<존>" 으로도 받는다.
+let pickedZone = '';
+let registeredRegionName = '';
+
+Then('존 칸은 비어 있고 등록 버튼이 열린다', async ({ page }) => {
+  const csp = new CspSourcePage(page);
+  expect(await csp.zoneValue()).toBe('');
+  expect(await csp.isAddEnabled()).toBe(true);
+});
+
+When('리전의 첫 번째 존을 고르면', async ({ page }) => {
+  pickedZone = await new CspSourcePage(page).pickFirstZone();
+  expect(pickedZone).not.toBe('');
+});
+
+Then('존 칸에 그 존이 들어 있다', async ({ page }) => {
+  expect(await new CspSourcePage(page).zoneValue()).toBe(pickedZone);
+});
+
+When('다른 리전을 고르면', async ({ page }) => {
+  const { region } = cspAccess();
+  const control = new CspSourcePage(page).region;
+  const other = (await control.allOptions()).find(r => r !== region);
+  if (!other) throw new Error('계정 리전 말고 고를 리전이 없다');
+  await control.pick(other);
+});
+
+Then('존 칸이 비워진다', async ({ page }) => {
+  expect(await new CspSourcePage(page).zoneValue()).toBe('');
+});
+
+When('존을 고른 채 등록하면', async ({ page }) => {
+  const sent = page.waitForRequest(
+    req =>
+      req.method() === 'POST' && req.url().includes('register-source-group'),
+  );
+  await new CspSourcePage(page).register();
+  const body = (await sent).postDataJSON();
+  registeredRegionName = body?.request?.region_name ?? '';
+});
+
+Then(
+  '등록 요청의 리전이 리전과 존을 붙인 값이고 목록에도 그렇게 보인다',
+  async ({ page }) => {
+    const access = cspAccess();
+    const expected = `${access.region}/${pickedZone}`;
+    expect(registeredRegionName).toBe(expected);
+    await new CspSourcePage(page).expectGroupShownAsCloud(
+      groupName,
+      access,
+      expected,
+    );
+  },
+);
+
 let pickedVm = '';
 
 When(
