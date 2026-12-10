@@ -312,3 +312,13 @@
     그러면 저장된 본문에서 "nodeGroups" 는 따옴표 없는 참조다
     그리고 저장된 본문에서 "targetCloud" 는 따옴표 없는 참조다
     그리고 "migrate_step" 태스크의 칸이 그대로 있다
+
+  # 본문 필드 정의가 없는 HTTP 컴포넌트도 cm-cicada 는 request_body 만으로 앞 태스크 결과를 본문으로 보낸다
+  # (cm-cicada docs/task-response-passing.md). 설정 창이 본문 영역을 통째로 숨겨 "본문이 없다"고 잘못 안내했다(2026-12-10).
+  # 이 결함은 cm-cicada 예제 그 자체에서 나므로 예외로 예제 템플릿을 쓴다.
+  @unit
+  시나리오: 본문 필드 정의가 없는 예제 컴포넌트도 앞 태스크 결과를 본문으로 고를 수 있다
+    만약 "_v2_example_xcom_workflow" 템플릿으로 워크플로우 도구를 열고 "echo_via_xcom" 태스크를 고른다
+    그러면 본문 출처에서 앞 태스크 결과를 고를 수 있고 저장된 참조 "fetch_sample_data" 이 보인다
+    그리고 필드 채우기는 채울 필드가 없어 고를 수 없다
+

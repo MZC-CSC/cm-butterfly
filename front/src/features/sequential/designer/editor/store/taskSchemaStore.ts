@@ -24,6 +24,9 @@ interface TaskSchema {
    * components, and APIs whose success response has no body.
    */
   response_params?: Record<string, any>;
+  /** cm-cicada component type (http, bash, ssh, ...) and, for http, its method. */
+  type?: string;
+  method?: string;
 }
 
 class TaskSchemaStore {
@@ -81,6 +84,8 @@ class TaskSchemaStore {
                 path_params: taskComponent.data?.path_params || {},
                 query_params: taskComponent.data?.query_params || {},
                 response_params: (taskComponent.data as any)?.response_params,
+                type: (taskComponent as any).type,
+                method: taskComponent.data?.options?.method,
               };
 
               this.taskSchemas.value.set(taskComponent.name, taskSchema);
@@ -165,6 +170,21 @@ class TaskSchemaStore {
   // get the list of all task names
   getAllTaskNames(): string[] {
     return Array.from(this.taskSchemas.value.keys());
+  }
+
+  /**
+   * Whether this component sends a request body: an http call with POST, PUT or PATCH.
+   * cm-cicada passes an earlier task's result as the body through request_body alone
+   * (whole result, one value or a composed JSON), whether or not the component describes
+   * its body fields, so such a component can take its body from an earlier task.
+   */
+  sendsRequestBody(taskName: string): boolean {
+    const schema = this.getTaskSchema(taskName);
+    if (!schema) return false;
+    if ((schema.type ?? 'http') !== 'http') return false;
+    return ['POST', 'PUT', 'PATCH'].includes(
+      String(schema.method ?? '').toUpperCase(),
+    );
   }
 
   // get the body_params schema of a specific task
