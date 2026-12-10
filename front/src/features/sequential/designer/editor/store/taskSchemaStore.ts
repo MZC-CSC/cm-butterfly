@@ -49,12 +49,11 @@ class TaskSchemaStore {
   }
 
   // load task schemas from an existing API response
+  //
+  // The editor fetches the task component list each time it opens, so the schemas are rebuilt
+  // from every response. Keeping the first load would leave the editor on stale schemas until
+  // the page is reloaded, after a component is edited or cm-cicada re-reads a Swagger.
   loadTaskSchemasFromResponse(response: any): void {
-    if (this.isLoaded.value) {
-      console.log('Task schemas already loaded');
-      return;
-    }
-
     this.isLoading.value = true;
     this.error.value = null;
 
@@ -62,6 +61,7 @@ class TaskSchemaStore {
       console.log('Loading task schemas from existing API response...');
 
       if (response?.responseData) {
+        const next = new Map<string, TaskSchema>();
         console.log(`Found ${response.responseData.length} task components`);
 
         response.responseData.forEach(
@@ -88,7 +88,7 @@ class TaskSchemaStore {
                 method: taskComponent.data?.options?.method,
               };
 
-              this.taskSchemas.value.set(taskComponent.name, taskSchema);
+              next.set(taskComponent.name, taskSchema);
               console.log(
                 `Loaded schema for task: ${taskComponent.name}`,
                 `body=${Object.keys(taskSchema.body_params.properties || {}).length}`,
@@ -98,6 +98,7 @@ class TaskSchemaStore {
           },
         );
 
+        this.taskSchemas.value = next;
         this.isLoaded.value = true;
         console.log(
           `Successfully loaded ${this.taskSchemas.value.size} task schemas`,
