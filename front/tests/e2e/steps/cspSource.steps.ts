@@ -128,6 +128,57 @@ Then(
   },
 );
 
+let editBody: Record<string, any> = {};
+
+When(
+  '그 서비스의 편집 창에서 리전을 다시 불러와 첫 번째 존을 고르고 저장하면',
+  async ({ page }) => {
+    const csp = new CspSourcePage(page);
+    await csp.openEdit(groupName);
+    await csp.loadEditRegions();
+    pickedZone = await csp.pickFirstEditZone();
+    editBody = await csp.confirmEdit();
+  },
+);
+
+Then(
+  '수정 요청의 리전이 리전과 존을 붙인 값이고 목록에도 그렇게 보인다',
+  async ({ page }) => {
+    const access = cspAccess();
+    const expected = `${access.region}/${pickedZone}`;
+    expect(editBody.region_name).toBe(expected);
+    expect(editBody.credential).toBeUndefined();
+    await new CspSourcePage(page).expectGroupShownAsCloud(
+      groupName,
+      access,
+      expected,
+    );
+  },
+);
+
+When('편집 창에서 크리덴셜 교체를 켜면', async ({ page }) => {
+  const csp = new CspSourcePage(page);
+  await csp.openEdit(groupName);
+  await csp.setReplaceCredential();
+});
+
+Then('키를 넣기 전에는 저장 버튼이 잠겨 있다', async ({ page }) => {
+  expect(await new CspSourcePage(page).isEditConfirmEnabled()).toBe(false);
+});
+
+When('계정 키를 모두 넣고 저장하면', async ({ page }) => {
+  const csp = new CspSourcePage(page);
+  await csp.fillEditCredential(cspAccess());
+  expect(await csp.isEditConfirmEnabled()).toBe(true);
+  editBody = await csp.confirmEdit();
+});
+
+Then('수정 요청에 크리덴셜 전체가 실린다', async () => {
+  const keys = (editBody.credential ?? []).map((kv: any) => kv.key);
+  expect(keys.length).toBe(2);
+  expect(editBody.region_name).toBeTruthy();
+});
+
 let pickedVm = '';
 
 When(
