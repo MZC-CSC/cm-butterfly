@@ -31,7 +31,9 @@ Then(
   },
 );
 
-Then('필드 채우기는 채울 필드가 없어 고를 수 없다', async ({ page }) => {
+Then('필드 대신 본문을 JSON 으로 직접 적는 선택지가 있다', async ({ page }) => {
   const panel = new WorkflowPage(page).taskEditorPanel;
-  await expect(panel.getByTestId('wf-body-source-fields')).toBeDisabled();
+  const own = panel.getByTestId('wf-body-source-fields');
+  await expect(own).toBeEnabled();
+  await expect(own.locator('xpath=..')).toContainText('Write the body (JSON)');
 });
