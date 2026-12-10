@@ -2,6 +2,7 @@ import { Locator, Page, expect } from '@playwright/test';
 import { humanClick, humanFill } from '../support/humanize';
 import type { CspAccess } from '../support/cspAccess';
 import { RegionSelectControl } from './regionSelect.page';
+import { SourceServicesPage } from './sourceServices.page';
 
 /**
  * CSP 유형 소스 서비스 — 고객 클라우드 계정을 소스로 등록하고, 그 계정에 실제로 있는
@@ -49,6 +50,105 @@ export class CspSourcePage {
   /** 리전은 목록에서만 고른다(타이핑은 목록을 좁힐 뿐). */
   get region(): RegionSelectControl {
     return new RegionSelectControl(this.page, 'csp-source-region');
+  }
+
+  /** 존 칸. 고른 존은 표시 문구가 아니라 루트의 `data-value` 로 판정한다. */
+  private get zoneRoot(): Locator {
+    return this.page.getByTestId('csp-source-zone');
+  }
+
+  async zoneValue(): Promise<string> {
+    return (await this.zoneRoot.getAttribute('data-value')) ?? '';
+  }
+
+  /** 고른 리전의 존 목록에서 첫 번째 존을 고르고 그 이름을 돌려준다. */
+  async pickFirstZone(): Promise<string> {
+    await expect(this.zoneRoot).toBeVisible({ timeout: 15_000 });
+    const control = new RegionSelectControl(this.page, 'csp-source-zone');
+    const [zone] = await control.allOptions();
+    if (!zone) throw new Error('고른 리전에 존이 없다');
+    await control.pick(zone);
+    return zone;
+  }
+
+  // ── 편집 창 — 리전·존·크리덴셜 (클라우드 유형만) ─────────────────────
+
+  private get editConfirmButton(): Locator {
+    return this.page.locator('button', {
+      has: this.page.getByTestId('source-service-edit-confirm'),
+    });
+  }
+
+  /** 그룹을 골라 편집 창을 연다. 클라우드 유형이면 리전·크리덴셜 칸이 함께 나온다. */
+  async openEdit(groupName: string): Promise<void> {
+    await new SourceServicesPage(this.page).selectGroup(groupName);
+    await humanClick(
+      this.page.getByRole('button', { name: 'Edit', exact: true }).first(),
+    );
+    await expect(this.page.getByTestId('csp-source-edit')).toBeVisible({
+      timeout: 15_000,
+    });
+  }
+
+  /** 저장된 크리덴셜로 그 계정의 리전 목록을 다시 읽는다. */
+  async loadEditRegions(): Promise<void> {
+    const button = this.page.getByTestId('csp-source-edit-load-regions');
+    await humanClick(button);
+    await expect(button).not.toHaveClass(/loading/, { timeout: 60_000 });
+    await expect(
+      this.page.getByTestId('csp-source-edit-region-error'),
+    ).toHaveCount(0);
+  }
+
+  async pickFirstEditZone(): Promise<string> {
+    const control = new RegionSelectControl(this.page, 'csp-source-edit-zone');
+    const [zone] = await control.allOptions();
+    if (!zone) throw new Error('고른 리전에 존이 없다');
+    await control.pick(zone);
+    return zone;
+  }
+
+  async setReplaceCredential(): Promise<void> {
+    await humanClick(
+      this.page.getByTestId('csp-source-edit-replace-credential'),
+    );
+    await expect(
+      this.page.locator('input[data-testid^="csp-source-edit-credential-"]'),
+    ).not.toHaveCount(0, { timeout: 15_000 });
+  }
+
+  /** 미리내 버튼의 비활성은 클래스뿐이다(DESIGN-MIRINAE §1.6). */
+  async isEditConfirmEnabled(): Promise<boolean> {
+    const cls = (await this.editConfirmButton.getAttribute('class')) ?? '';
+    return !cls.split(/\s+/).includes('disabled');
+  }
+
+  async fillEditCredential(access: CspAccess): Promise<void> {
+    const inputs = this.page.locator(
+      'input[data-testid^="csp-source-edit-credential-"]:not([data-optional="true"])',
+    );
+    const count = await inputs.count();
+    if (count !== 2) {
+      throw new Error(
+        `${access.provider} 의 인증 항목이 ${count}개다 — 이 테스트는 access/secret 2개인 CSP 만 다룬다`,
+      );
+    }
+    await humanFill(inputs.nth(0), access.accessKey);
+    await humanFill(inputs.nth(1), access.secretKey);
+  }
+
+  /** 편집을 저장하고 수정 요청 본문을 돌려준다. 창이 닫혀야 저장된 것이다. */
+  async confirmEdit(): Promise<Record<string, any>> {
+    const sent = this.page.waitForRequest(
+      req =>
+        req.method() === 'POST' && req.url().includes('Update-Source-Group'),
+    );
+    await humanClick(this.editConfirmButton);
+    const body = (await sent).postDataJSON()?.request ?? {};
+    await expect(this.page.getByTestId('csp-source-edit')).toHaveCount(0, {
+      timeout: 30_000,
+    });
+    return body;
   }
 
   private get resourceList(): Locator {
@@ -174,13 +274,14 @@ export class CspSourcePage {
   async expectGroupShownAsCloud(
     name: string,
     access: CspAccess,
+    regionName: string = access.region,
   ): Promise<void> {
     const row = this.page
       .getByTestId('source-group-list-table')
       .getByRole('row', { name: new RegExp(name) })
       .first();
     await expect(row).toContainText(
-      `Cloud (${access.provider} / ${access.region})`,
+      `Cloud (${access.provider} / ${regionName})`,
       { timeout: 30_000 },
     );
   }

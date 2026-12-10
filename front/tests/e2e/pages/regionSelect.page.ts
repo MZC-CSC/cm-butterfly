@@ -34,6 +34,10 @@ export class RegionSelectControl {
     await expect(this.root.locator('.p-search input')).toBeFocused({
       timeout: 5_000,
     });
+    // The search text stays from the last pick, so the menu reopens narrowed to it.
+    // Clear it first, as a user would.
+    await this.page.keyboard.press('ControlOrMeta+A');
+    await this.page.keyboard.press('Backspace');
     await this.page.keyboard.type(text, { delay: 60 });
   }
 
@@ -61,6 +65,21 @@ export class RegionSelectControl {
       .toBe(true);
     const texts = await this.items.allInnerTexts();
     // Escape 는 감싼 모달까지 닫을 수 있어 버튼을 다시 눌러 닫는다.
+    await humanClick(this.root.locator('.dropdown-button'));
+    return texts.map(t => t.trim().split(/\s/)[0]);
+  }
+
+  /**
+   * 검색어를 비운 전체 목록의 리전 ID 들. 비운 뒤 목록은 디바운스를 거쳐 다시 채워지므로
+   * 항목이 둘 이상이 될 때까지 기다린다(하나뿐인 계정이면 그 하나를 돌려준다).
+   */
+  async allOptions(): Promise<string[]> {
+    await this.openAndType('');
+    await expect
+      .poll(() => this.items.count(), { timeout: 10_000 })
+      .toBeGreaterThan(1)
+      .catch(() => undefined);
+    const texts = await this.items.allInnerTexts();
     await humanClick(this.root.locator('.dropdown-button'));
     return texts.map(t => t.trim().split(/\s/)[0]);
   }
