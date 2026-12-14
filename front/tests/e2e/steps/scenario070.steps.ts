@@ -304,6 +304,97 @@ Then(
 );
 
 /**
+ * One kind of software has a result - success or failure - for every row carrying its name.
+ *
+ * What the portal is judged on here is that the migration finished and reported each install, not
+ * that every install worked: an install that fails on the target is the installer's problem (the
+ * 2026-12-14 run had a binary Tomcat refuse to start because a copied PID file pointed at another
+ * process). So a failed row does not stop the scenario. It is counted, its reason is kept, and the
+ * summary step below reports how many succeeded and failed and why (2026-12-14 user decision).
+ */
+Then(
+  '이름에 {string} 이 들어간 소프트웨어의 설치 결과가 나와 있다',
+  async ({ page: _page }, part: string) => {
+    const rows: any[] = scenarioState.swMigrationRows ?? [];
+    const hits = rows.filter(r =>
+      String(r.software_name ?? '')
+        .toLowerCase()
+        .includes(part.toLowerCase()),
+    );
+    expect(
+      hits.length,
+      `설치 목록에 이름에 ${part} 가 들어간 항목이 없다 — 수집된 이름: ${rows
+        .map(r => r.software_name)
+        .join(', ')}`,
+    ).toBeGreaterThan(0);
+    for (const r of hits)
+      expect(
+        ['finished', 'failed'],
+        `${r.software_name} 설치가 아직 끝나지 않았다: ${r.status}`,
+      ).toContain(r.status);
+    const kinds = (scenarioState.swResultKinds ??= [] as string[]);
+    if (!kinds.includes(part)) kinds.push(part);
+  },
+);
+
+/**
+ * Report the install result: how many succeeded, how many failed, and why each failure failed.
+ *
+ * The scenario passes either way. Failures are attached to the report and added as annotations so
+ * they are not lost in a green run, and they are the material handed to the backend side.
+ */
+Then(
+  '소프트웨어 설치 결과를 성공·실패 건수와 실패 사유로 남긴다',
+  async ({ page: _page, $testInfo }) => {
+    const rows: any[] = scenarioState.swMigrationRows ?? [];
+    expect(rows.length, '설치 결과가 없다').toBeGreaterThan(0);
+    const kinds: string[] = scenarioState.swResultKinds ?? [];
+    const byKind = kinds.map(part => {
+      const hits = rows.filter(r =>
+        String(r.software_name ?? '')
+          .toLowerCase()
+          .includes(part.toLowerCase()),
+      );
+      return {
+        kind: part,
+        total: hits.length,
+        succeeded: hits.filter(r => r.status === 'finished').length,
+        failed: hits.filter(r => r.status === 'failed').length,
+      };
+    });
+    const failures = rows
+      .filter(r => r.status === 'failed')
+      .map(r => ({
+        software: r.software_name,
+        reason: r.error_message ?? '',
+      }));
+    const summary = {
+      infra: scenarioState.infraName,
+      total: rows.length,
+      succeeded: rows.filter(r => r.status === 'finished').length,
+      failed: failures.length,
+      byKind,
+      failures,
+    };
+    console.log(
+      `[설치 결과] ${summary.total}개 중 ${summary.succeeded}개 성공, ${summary.failed}개 실패`,
+    );
+    for (const f of failures)
+      console.log(`[설치 실패] ${f.software}: ${f.reason}`);
+    for (const f of failures)
+      $testInfo.annotations.push({
+        type: '설치 실패',
+        description: `${f.software}: ${f.reason}`,
+      });
+    await $testInfo.attach('소프트웨어-설치-결과', {
+      body: JSON.stringify(summary, null, 2),
+      contentType: 'application/json',
+    });
+    scenarioState.swResultKinds = [];
+  },
+);
+
+/**
  * The infra detail names the models the infra came from.
  *
  * cm-beetle records the source and target model on the infra as labels, and the detail shows

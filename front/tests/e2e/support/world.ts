@@ -53,6 +53,8 @@ export const scenarioState: {
   swExecutionIds?: string[];
   /** Per-software results reported by the API — compared against the results screen */
   swMigrationRows?: any[];
+  /** Kinds of software checked so far, reported together by the install-result summary step. */
+  swResultKinds?: string[];
   /** Whether the nginx targeted by the load test came up *via software migration* */
   nginxFromMigration?: boolean;
   /** File name the browser was given for the last connection export (checked by the export step) */
