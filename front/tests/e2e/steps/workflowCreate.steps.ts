@@ -2,6 +2,7 @@ import { createBdd } from 'playwright-bdd';
 import { test, expect } from '../support/fixtures';
 import { WorkflowPage } from '../pages/workflow.page';
 import { uniqueName } from '../support/naming';
+import { config } from '../fixtures/test-data';
 import { getSessionToken, resolveWorkflowIdByName } from '../support/apiWait';
 import { deleteWorkflowById } from '../support/seedWorkflow';
 
@@ -160,3 +161,93 @@ Then('새로 만든 워크플로우를 지운다', async ({ page }) => {
   });
   if (id) await deleteWorkflowById({ request: page.request, token, id });
 });
+
+// ── A task dropped from the palette: its path and query fields ──────────────
+
+async function openDroppedTask(page: import('@playwright/test').Page) {
+  // What was dropped goes last; its name is given by the library, so take it by position.
+  await page.locator('.sqd-step-task').last().click();
+  await expect(page.getByTestId('wf-task-editor')).toBeVisible({
+    timeout: 15_000,
+  });
+}
+
+Given('놓은 태스크를 선택한다', async ({ page }) => {
+  await openDroppedTask(page);
+});
+
+When('놓은 태스크를 선택하면', async ({ page }) => {
+  await openDroppedTask(page);
+});
+
+Then('{string} 경로 칸이 보인다', async ({ page }, key: string) => {
+  await expect(page.getByTestId(`wf-path-param-${key}`)).toBeVisible();
+});
+
+Then('{string} 질의 칸이 보인다', async ({ page }, key: string) => {
+  await expect(page.getByTestId(`wf-query-param-${key}`)).toBeVisible();
+});
+
+Given('태스크 이름을 {string} 로 바꾼다', async ({ page }, name: string) => {
+  await new WorkflowPage(page).renameSelectedTask(name);
+});
+
+Given(
+  '{string} 경로 칸에 {string} 를 적는다',
+  async ({ page }, key: string, value: string) => {
+    await new WorkflowPage(page).setTaskParam('path', key, value);
+  },
+);
+
+Given(
+  '{string} 질의 칸에 {string} 를 적는다',
+  async ({ page }, key: string, value: string) => {
+    await new WorkflowPage(page).setTaskParam('query', key, value);
+  },
+);
+
+/** The definition cm-cicada stored, read back - the screen showing a value is not the same as it being saved. */
+async function storedTask(
+  page: import('@playwright/test').Page,
+  taskName: string,
+): Promise<any> {
+  const token = await getSessionToken(page);
+  const id = await resolveWorkflowIdByName({
+    request: page.request,
+    token,
+    name: made.name,
+  });
+  expect(id, `저장한 워크플로우 "${made.name}" 를 찾지 못했다`).toBeTruthy();
+  // Read it from the list: getting one workflow also asks airflow, which has not parsed the new
+  // DAG right after saving.
+  const list = await page.request
+    .post(`${config.baseURL}/api/cm-cicada/list-workflow`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: {},
+    })
+    .then(r => r.json())
+    .then(b => b?.responseData ?? []);
+  const wf = (Array.isArray(list) ? list : []).find((w: any) => w?.id === id);
+  const tasks = (wf?.data?.task_groups ?? []).flatMap(
+    (g: any) => g?.tasks ?? [],
+  );
+  const task = tasks.find((t: any) => t?.name === taskName);
+  expect(task, `저장된 정의에 "${taskName}" 태스크가 없다`).toBeTruthy();
+  return task;
+}
+
+Then(
+  '저장된 {string} 태스크의 경로 {string} 는 {string} 이다',
+  async ({ page }, taskName: string, key: string, value: string) => {
+    const task = await storedTask(page, taskName);
+    expect(task?.spec?.path_params?.[key]).toBe(value);
+  },
+);
+
+Then(
+  '저장된 {string} 태스크의 질의 {string} 는 {string} 이다',
+  async ({ page }, taskName: string, key: string, value: string) => {
+    const task = await storedTask(page, taskName);
+    expect(task?.spec?.query_params?.[key]).toBe(value);
+  },
+);

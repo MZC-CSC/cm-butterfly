@@ -18,6 +18,7 @@
         </div>
         <input
           type="text"
+          data-testid="wf-task-name"
           :value="getComponentNameValue()"
           @input="handleComponentNameInput"
           class="component-name-input"
@@ -1830,8 +1831,18 @@ export default defineComponent({
           );
           console.log('   Data keys:', Object.keys(bodyParamsData));
 
-          pathParamsData = (model as any).path_params || {};
-          queryParamsData = (model as any).query_params || {};
+          // Keep the fields the component defines and lay the saved values over them. Assigning
+          // the saved values outright dropped every field of a body-less component (a GET) that
+          // was just dropped from the palette - it has nothing saved yet, so no id or query
+          // field showed and the task could not be given one.
+          pathParamsData = {
+            ...pathParamsData,
+            ...((model as any).path_params || {}),
+          };
+          queryParamsData = {
+            ...queryParamsData,
+            ...((model as any).query_params || {}),
+          };
         } else {
           // Fallback when there is no Task Component (existing logic)
           console.log(
@@ -1854,8 +1865,18 @@ export default defineComponent({
           // step.properties.model already contains plain text
           // No need to decode again here (prevents double decoding)
 
-          pathParamsData = (model as any).path_params || {};
-          queryParamsData = (model as any).query_params || {};
+          // Keep the fields the component defines and lay the saved values over them. Assigning
+          // the saved values outright dropped every field of a body-less component (a GET) that
+          // was just dropped from the palette - it has nothing saved yet, so no id or query
+          // field showed and the task could not be given one.
+          pathParamsData = {
+            ...pathParamsData,
+            ...((model as any).path_params || {}),
+          };
+          queryParamsData = {
+            ...queryParamsData,
+            ...((model as any).query_params || {}),
+          };
         }
 
         console.log('Model structure:', model);
