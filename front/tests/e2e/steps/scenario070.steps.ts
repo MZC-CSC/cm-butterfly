@@ -8,7 +8,12 @@ import { SourceServicesPage } from '../pages/sourceServices.page';
 import { cspAccess } from '../support/cspAccess';
 import { recall, remember } from '../support/handoff';
 import { uniqueName } from '../support/naming';
-import { humanClick, humanFill } from '../support/humanize';
+import {
+  humanClick,
+  humanFill,
+  scrollThroughSlowly,
+} from '../support/humanize';
+import { WorkflowPage } from '../pages/workflow.page';
 import { getUser, testNamespace } from '../fixtures/test-data';
 import { resolveParam } from '../support/scenarioParams';
 
@@ -315,7 +320,8 @@ Then(
     const wl = new WorkloadPage(page);
     await wl.gotoMci();
     await wl.selectMci(infraId!);
-    // The step before may have left the Server tab open; the lineage is on the Detail tab.
+    // The detail opens on its Detail tab, which is where the lineage is. It is read here first,
+    // before the Server tab is visited, so the recording does not go Detail -> Server -> Detail.
     await wl.openDetailTab();
     const value = (key: string) =>
       page
@@ -334,3 +340,60 @@ Then(
     await expect(value('Target Model')).toContainText(/\(/);
   },
 );
+
+/**
+ * Stay on the run screen until the run ends.
+ *
+ * The general rule is not to wait for a run (docs/08 C-4): the scenario only checks that nothing
+ * has failed so far and moves on. The v0.7.0 recording is shown to people, and there a migration
+ * that leaves while its tasks are still running reads as unfinished, so these segments wait on
+ * the screen - the same badge a person watches - and only then go to the workload.
+ *
+ * If the run screen is already up it stays there; reopening it from the list would put a trip
+ * out to the list and back into the recording.
+ */
+Then('워크플로우 실행이 화면에서 끝날 때까지 기다린다', async ({ page }) => {
+  const name = recall('workflow:last') ?? scenarioState.softwareWorkflowName;
+  expect(
+    name,
+    '먼저 워크플로우를 생성·실행하는 단계가 있어야 한다',
+  ).toBeTruthy();
+  test.setTimeout(90 * 60_000);
+  const wf = new WorkflowPage(page);
+  const graph = page.getByTestId('workflow-run-graph');
+  if (!(await graph.isVisible({ timeout: 2_000 }).catch(() => false))) {
+    await wf.openRunViewer(name as string);
+  }
+  const badge = page.getByTestId('workflow-run-state').first();
+  let state = '';
+  await expect
+    .poll(
+      async () => {
+        state = ((await badge.innerText().catch(() => '')) ?? '').trim();
+        return state;
+      },
+      {
+        timeout: 30 * 60_000,
+        intervals: [5_000],
+        message: `"${name}" 의 실행이 화면에서 끝나지 않았다`,
+      },
+    )
+    .toMatch(/^(success|failed)$/i);
+  expect(
+    state.toLowerCase(),
+    `"${name}" 실행이 화면에서 ${state} 로 끝났다`,
+  ).toBe('success');
+  await page.waitForTimeout(1_500); // let the finished run be seen before leaving
+});
+
+/** Scroll the infra detail (Detail tab) to its end so every field is on screen once. */
+Then('인프라 상세를 끝까지 내려 본다', async ({ page }) => {
+  await scrollThroughSlowly(page.getByTestId('mci-detail-table'));
+  await page.waitForTimeout(1_500);
+});
+
+/** Scroll the selected server's detail to its end so every field is on screen once. */
+Then('노드 상세를 끝까지 내려 본다', async ({ page }) => {
+  await scrollThroughSlowly(page.getByTestId('node-info-spec'));
+  await page.waitForTimeout(1_500);
+});

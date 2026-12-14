@@ -53,8 +53,10 @@ else say "콘솔 $HOST" "❌ 응답 $code — 서버가 꺼져 있을 수 있다
 # 25분이 걸리므로 그 사이에 종료 시각이 걸리면 중간부터 통째로 날아간다 — 실제로 그렇게
 # 구간 4~9 를 잃었다(2026-07-30, 도메인이 사라져 ERR_NAME_NOT_RESOLVED).
 if command -v aws >/dev/null 2>&1; then
+  # A recording goes through a stand-in name (E2E_PUBLIC_HOST, mapped in /etc/hosts) so the internal
+  # name stays out of the take; the server's tag carries the real one.
   hold="$(aws ec2 describe-instances --region ap-northeast-2 \
-      --filters "Name=tag:Auto.Dns,Values=$HOST" \
+      --filters "Name=tag:Auto.Dns,Values=${E2E_REAL_HOST:-$HOST}" \
       --query "Reservations[].Instances[].Tags[?Key=='Auto.StopHold']|[0][0].Value" \
       --output text 2>/dev/null)"
   case "$hold" in

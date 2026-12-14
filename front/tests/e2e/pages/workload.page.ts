@@ -318,44 +318,25 @@ export class WorkloadPage {
    * (For a single selection, the confirm keyword = the infra name.)
    */
   /**
-   * The list's own refresh button (the circular arrow beside the paging count).
+   * Watch the list until the infrastructure is gone.
    *
-   * mirinae's PToolboxTable draws it when `refreshable` is set - a `p-icon-button` in the last
-   * `.tool` slot of the toolbox. There is no testid to give it because the markup is the library's,
-   * so it is reached structurally, scoped to this table.
-   */
-  private get mciRefreshButton(): Locator {
-    return this.mciTable.locator('.p-toolbox .tool button').last();
-  }
-
-  /**
-   * Watch the list until the infrastructure is gone, refreshing it the way a person would.
+   * The list follows a delete on its own: while a workload on screen is being deleted it reads the
+   * list again every 10 seconds (MciList model, `followDeletes`, since 2026-08-04), so the row
+   * changes state and leaves without anyone pressing refresh. This used to press refresh every
+   * 8 seconds, from before the list did that - in a recording it was a pointer clicking the same
+   * icon over and over for no visible reason. Now it only watches, as a person would.
    *
-   * ★ The list does not update itself. It is read once when the screen opens and then left alone -
-   *   no polling, nothing pushed. So after a delete the row simply sits there saying "Deleting",
-   *   and the recording sat with it, giving no sign of whether anything finished.
-   *
-   *   Pressing refresh is what moves it. The row's state changes, and when the delete completes the
-   *   row leaves the list - which is the thing worth seeing.
+   * If the row never leaves, that is the screen failing to follow the delete - reported as a
+   * failure here rather than covered by a refresh (docs/08 C-1-1).
    */
   async waitUntilMciGone(
     infraName: string,
     timeoutMs = 20 * 60_000,
   ): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const stillThere = await this.mciRow(infraName)
-        .isVisible()
-        .catch(() => false);
-      if (!stillThere) return;
-
-      await humanClick(this.mciRefreshButton).catch(() => {});
-      await this.page.waitForTimeout(8_000);
-    }
     await expect(
       this.mciRow(infraName),
       `"${infraName}" 인프라가 삭제되지 않았다 — 목록에 여전히 남아 있다`,
-    ).toBeHidden({ timeout: 10_000 });
+    ).toBeHidden({ timeout: timeoutMs });
   }
 
   async confirmDelete(

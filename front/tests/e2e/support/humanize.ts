@@ -280,3 +280,46 @@ export async function humanFill(locator: Locator, text: string): Promise<void> {
   await locator.fill(text); // paste-style; deliberately not .type()
   await pause(text.length > LONG_TEXT_THRESHOLD ? LONG_FILL_MS : SHORT_FILL_MS);
 }
+
+/**
+ * Scroll the area that holds `anchor` down to its end, a little at a time, so a viewer sees
+ * every field of a long detail rather than only the part that fits on screen.
+ *
+ * The detail panels sit inside a scrolling container, not the window, so the nearest scrollable
+ * ancestor is found and moved; the window is the fallback. Runs the same with or without human
+ * pacing - the point is what ends up on screen, and a jump to the bottom would hide the fields in
+ * between.
+ */
+export async function scrollThroughSlowly(
+  anchor: Locator,
+  stepPx = 160,
+  stepMs = 180,
+): Promise<void> {
+  await anchor.first().waitFor({ state: 'visible', timeout: 20_000 });
+  const handle = await anchor.first().elementHandle();
+  if (!handle) return;
+  await handle.evaluate(
+    async (el, [px, ms]) => {
+      const scrollable = (n: Element | null): Element => {
+        for (let e = n?.parentElement ?? null; e; e = e.parentElement) {
+          const oy = getComputedStyle(e).overflowY;
+          if (
+            (oy === 'auto' || oy === 'scroll') &&
+            e.scrollHeight > e.clientHeight + 4
+          )
+            return e;
+        }
+        return document.scrollingElement ?? document.documentElement;
+      };
+      const box = scrollable(el);
+      const sleep = (t: number) => new Promise(r => setTimeout(r, t));
+      for (let i = 0; i < 200; i++) {
+        const before = box.scrollTop;
+        box.scrollTop = before + px;
+        await sleep(ms);
+        if (box.scrollTop === before) break; // reached the end
+      }
+    },
+    [stepPx, stepMs] as const,
+  );
+}
