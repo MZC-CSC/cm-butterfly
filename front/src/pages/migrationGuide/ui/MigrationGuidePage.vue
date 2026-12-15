@@ -36,6 +36,7 @@ import {
   currentStep,
   progressKnown,
   progressFacts,
+  nothingRegistered,
   isFinished,
   guidanceOff,
   setGuidanceOff,
@@ -81,7 +82,7 @@ const facts = computed(() => progressFacts.value);
 onMounted(async () => {
   await refreshProgress();
   showWelcome.value =
-    guidanceOn.value && currentStep.value === 1 && !welcomeSeen.value;
+    guidanceOn.value && nothingRegistered.value && !welcomeSeen.value;
 });
 
 /* Both answers spend the welcome - it is not asked twice. They differ in where they
@@ -169,9 +170,9 @@ const guideUrl = guideUrlFor('quick-start-migration.md');
       </div>
 
       <p class="mt-2 text-sm text-gray-600">
-        A migration runs through the five steps below, in order. Select a step to
-        open the screen where it happens. The help icon at the top right shows
-        help for whichever screen you are on.
+        A migration runs through the five steps below, in order. Select a step
+        to open the screen where it happens. The help icon at the top right
+        shows help for whichever screen you are on.
       </p>
     </header>
 

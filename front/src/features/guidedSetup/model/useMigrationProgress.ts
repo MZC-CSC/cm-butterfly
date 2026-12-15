@@ -93,6 +93,18 @@ export const currentStep = computed(() => current.value);
 /** The counts behind the current answer, for screens that show the completion condition. */
 export const progressFacts = computed(() => facts.value);
 export const progressKnown = computed(() => state.value === 'ready');
+
+/**
+ * Nothing has been registered here at all - not even a source service.
+ *
+ * Not the same as being on step 1. Step 1 stays open until a source service has a connection,
+ * so a console with services but no connection under them is on step 1 too, and the welcome
+ * ("There is nothing here yet") and the first-visit redirect were telling that person they had
+ * nothing. Those two ask this instead; the step itself still says to add a connection.
+ */
+export const nothingRegistered = computed(
+  () => progressKnown.value && facts.value.sourceServices === 0,
+);
 export const isFinished = computed(
   () => state.value === 'ready' && current.value === 'done',
 );

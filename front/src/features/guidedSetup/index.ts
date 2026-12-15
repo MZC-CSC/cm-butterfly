@@ -8,6 +8,7 @@ export {
   progressState,
   progressKnown,
   progressFacts,
+  nothingRegistered,
   isFinished,
 } from './model/useMigrationProgress';
 export type {

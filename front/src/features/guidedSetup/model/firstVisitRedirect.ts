@@ -1,7 +1,11 @@
 import type VueRouter from 'vue-router';
 import type { Route } from 'vue-router';
 import { MENU_ID } from '@/entities';
-import { refreshProgress, currentStep, progressKnown } from './useMigrationProgress';
+import {
+  refreshProgress,
+  progressKnown,
+  nothingRegistered,
+} from './useMigrationProgress';
 import { guidanceOff, welcomeSeen } from './guidedSetupPreferences';
 
 /**
@@ -59,7 +63,7 @@ export function installFirstVisitRedirect(router: VueRouter): void {
 
     // Only for an installation with nothing in it. Anyone further along asked for the
     // screen they asked for.
-    if (progressKnown.value && currentStep.value === 1) {
+    if (nothingRegistered.value) {
       return next({ name: MENU_ID.MIGRATION_GUIDE });
     }
     next();
