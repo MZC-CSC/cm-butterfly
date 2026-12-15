@@ -24,6 +24,7 @@ import { scenarioState } from '../support/world';
 import { recall, remember } from '../support/handoff';
 import { humanClick } from '../support/humanize';
 import { openScreen } from '../support/navigate';
+import { confirmLoadTestResult } from './perf.steps';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -307,8 +308,23 @@ When(
     regionParam: string,
     modelName: string,
   ) => {
-    const csp = resolveParam(cspParam);
-    const region = resolveParam(regionParam);
+    await recommendAndSaveTarget(
+      page,
+      resolveParam(cspParam),
+      resolveParam(regionParam),
+      modelName,
+    );
+  },
+);
+
+/** Recommend a target for the current planning model on one CSP and save it under this name. */
+async function recommendAndSaveTarget(
+  page: Page,
+  csp: string,
+  region: string,
+  modelName: string,
+): Promise<void> {
+  {
     const models = new ModelsPage(page);
     // Saving the collected result leaves you on the source *services* screen. The recommendation
     // starts from the source model's own detail, so go there and open the model first.
@@ -339,8 +355,8 @@ When(
       uniqueName(modelName),
       descriptions.targetModelRecommended + specLabel(picked.spec),
     );
-  },
-);
+  }
+}
 
 // ── the firewall edits (the point of the whole scenario) ────────────────
 
@@ -414,6 +430,136 @@ When(
 
     await new JsonEditorPage(page).openFromTargetModel();
     await openPortByDuplicating(page);
+  },
+);
+
+/** Ports a load test needs on the server it measures: the service it hits and cm-ant's metric agent. */
+const LOAD_TEST_PORTS = [String(workload.loadTest.port), '5555'];
+
+/**
+ * Open the load-test ports on the security group of one server in a target model, where missing.
+ *
+ * Whatever the source's firewall looked like, the ports the test needs are added at model time. The
+ * server's group is found from the model itself - its node group is named after the source's private
+ * address (ng-ip-10-0-1-11-...), and the cloud-to-cloud model has a single group - and the rule is
+ * reached by its path in the grid, so a "22" somewhere else in the document cannot be edited by
+ * mistake. A missing port is added by duplicating an inbound tcp rule of the same group and changing
+ * its port; one already there is only shown.
+ *
+ * The grid can copy an entry but not create one in an empty list, so a group with no rules at all
+ * cannot be given a port here - that is reported rather than worked around.
+ */
+async function openLoadTestPorts(
+  page: Page,
+  modelName: string,
+  source: string,
+): Promise<void> {
+  const token = await getSessionToken(page);
+  const call = async (op: string, data: Record<string, unknown>) => {
+    const res = await page.request.post(`/api/${op}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data,
+    });
+    expect(res.ok(), `${op} 실패: ${res.status()}`).toBeTruthy();
+    return (await res.json())?.responseData;
+  };
+  const name = uniqueName(modelName);
+  const list = await call('cm-damselfly/GetModels', {
+    queryParams: { modelStage: 'target' },
+  });
+  const found = (list ?? []).find((m: any) => m?.userModelName === name);
+  expect(found, `목표 모델 "${name}" 이 없다`).toBeTruthy();
+  const model = await call('cm-damselfly/GetInfraModel', {
+    pathParams: { id: found.id },
+    queryParams: { modelType: 'cloud' },
+  });
+  const cim = model?.cloudInfraModel ?? model ?? {};
+  const groups: any[] = cim.targetInfra?.nodeGroups ?? [];
+  const ip = (process.env.TEST_SW_SOURCES ?? '')
+    .split(',')
+    .map(x => x.trim().split('='))
+    .find(([n]) => n === source)?.[1];
+  const ng =
+    (ip &&
+      groups.find(g =>
+        String(g.name ?? '').includes(`ip-${ip.replace(/\./g, '-')}`),
+      )) ||
+    (groups.length === 1 ? groups[0] : undefined);
+  expect(
+    ng,
+    `${name} 에서 ${source} 서버의 노드 그룹을 찾지 못했다`,
+  ).toBeTruthy();
+  const sgName = (ng.securityGroupIds ?? [])[0];
+  const sgs: any[] = cim.targetSecurityGroupList ?? [];
+  const i = sgs.findIndex(g => g?.name === sgName || g?.id === sgName);
+  expect(i, `${name} 에 보안그룹 ${sgName} 이 없다`).toBeGreaterThanOrEqual(0);
+  const rules: any[] = sgs[i].firewallRules ?? [];
+  const open = (port: string) =>
+    rules.some(
+      r =>
+        String(r.Direction ?? '').toLowerCase() === 'inbound' &&
+        ['tcp', 'all', '*'].includes(String(r.Protocol ?? '').toLowerCase()) &&
+        String(r.Ports ?? '') === port,
+    );
+  const missing = LOAD_TEST_PORTS.filter(p => !open(p));
+  console.log(
+    `[ports] ${name} · ${source} → ${sgName}: 이미 열림 ${LOAD_TEST_PORTS.filter(open).join(',') || '없음'}, 추가 ${missing.join(',') || '없음'}`,
+  );
+
+  const models = new ModelsPage(page);
+  await models.gotoTargetModels();
+  await models.selectModel(name);
+  const editor = new JsonEditorPage(page);
+  await editor.openFromTargetModel();
+  await editor.switchToTable();
+
+  if (missing.length) {
+    expect(
+      rules.length,
+      `${sgName} 에 규칙이 하나도 없어 화면에서 복제할 수 없다 — 편집기는 빈 목록에 항목을 새로 만들 수 없다`,
+    ).toBeGreaterThan(0);
+    let j = rules.findIndex(
+      r =>
+        String(r.Direction ?? '').toLowerCase() === 'inbound' &&
+        String(r.Protocol ?? '').toLowerCase() === 'tcp' &&
+        r.CIDR === '0.0.0.0/0',
+    );
+    const exact = j >= 0;
+    if (j < 0) j = 0;
+    await humanClick(
+      page.getByRole('button', { name: 'Expand all', exact: true }).first(),
+    );
+    const base = `$.targetSecurityGroupList.${i}.firewallRules`;
+    for (const port of missing) {
+      const item = page.getByTestId(`json-grid-row-${base}.${j}`);
+      await item.scrollIntoViewIfNeeded();
+      await editor.duplicateRow(item);
+      // The copy lands right below the original, at j + 1.
+      const field = (k: string) =>
+        page.getByTestId(`json-grid-row-${base}.${j + 1}.${k}`);
+      await field('Ports').scrollIntoViewIfNeeded();
+      await editor.setRowValue(field('Ports'), port);
+      if (!exact) {
+        await editor.setRowValue(field('Direction'), 'inbound');
+        await editor.setRowValue(field('Protocol'), 'tcp');
+        await editor.setRowValue(field('CIDR'), '0.0.0.0/0');
+      }
+    }
+  }
+  // Show where the agent port is, whether just added or already there.
+  await editor.search('5555');
+  const shown = editor.row('5555');
+  await expect(shown, '5555 규칙이 보이지 않는다').toBeVisible({
+    timeout: 10_000,
+  });
+  await spotlight(page, shown);
+  await editor.closeSearch();
+}
+
+When(
+  '{string} 타깃 모델에서 {string} 서버의 보안그룹에 부하 측정 포트를 열면',
+  async ({ page }, modelName: string, source: string) => {
+    await openLoadTestPorts(page, modelName, source);
   },
 );
 
@@ -1331,6 +1477,77 @@ Then(
 );
 
 /**
+ * Run a load test against one named server of a migrated infra.
+ *
+ * The server is the one that came from the named source (TEST_SW_SOURCES "name=ip"): cb-tumblebug
+ * names a node after its source's private address (ng-ip-10-0-1-11-...). The cloud-to-cloud track is
+ * built from the chain source alone, so its only node is that server even though its name carries
+ * the address it had on the first cloud.
+ *
+ * cm-ant has one shared load generator and refuses a second run while one is going (BAR-1414), so
+ * servers are tested one after another: the result step waits for this run to finish first.
+ */
+Given(
+  '{string} 번 트랙이 만든 인프라의 {string} 서버에 부하 테스트를 실행한다',
+  async ({ page }, track: string, source: string) => {
+    await runLoadTestOn(page, track, source);
+  },
+);
+
+async function runLoadTestOn(
+  page: Page,
+  track: string,
+  source: string,
+): Promise<void> {
+  {
+    const infraName = infraFor(track);
+    scenarioState.infraName = infraName;
+    scenarioState.infraId = infraName;
+
+    const token = await getSessionToken(page);
+    const infra = await page.request
+      .post(`${config.baseURL}/api/cm-beetle/GetInfra`, {
+        headers: { Authorization: `Bearer ${token}` },
+        data: { pathParams: { nsId: testNamespace.id, infraId: infraName } },
+      })
+      .then(r => r.json())
+      .then(b => b?.responseData?.data ?? b?.responseData ?? {})
+      .catch(() => ({}));
+    const nodes: any[] = infra.node ?? [];
+    const ip = (process.env.TEST_SW_SOURCES ?? '')
+      .split(',')
+      .map(x => x.trim().split('='))
+      .find(([n]) => n === source)?.[1];
+    expect(ip, `TEST_SW_SOURCES 에 ${source} 가 없다`).toBeTruthy();
+    let node = nodes.find(n =>
+      String(n.id ?? '').includes(`ip-${ip!.replace(/\./g, '-')}`),
+    );
+    if (
+      !node &&
+      nodes.length === 1 &&
+      source === process.env.TEST_CHAIN_SOURCE
+    ) {
+      node = nodes[0];
+    }
+    expect(node, `${infraName} 에 ${source} 에서 온 서버가 없다`).toBeTruthy();
+    const host = node.publicIP ?? '';
+    expect(host, `${node.id} 의 공인 주소를 찾지 못했다`).toBeTruthy();
+    scenarioState.nodeId = node.id;
+    scenarioState.nodePublicIp = host;
+    console.log(
+      `[seg9] 부하 대상 ${source} → ${node.id} (${host}:${workload.loadTest.port})`,
+    );
+
+    const wl = new WorkloadPage(page);
+    await wl.gotoMci();
+    await wl.selectOnlyMci(infraName);
+    await wl.openServerTab();
+    await wl.selectNode(node.id ?? '');
+    await wl.runLoadTest({ ...workload.loadTest, targetHost: host });
+  }
+}
+
+/**
  * Run a load test against the migrated infra.
  *
  * The load settings live on the *node*, not on the infra - ticking the infra row leaves the button
@@ -1924,4 +2141,270 @@ Given('구간 8b 를 돌렸다면 그 인프라를 삭제한다', async ({ page 
   await wl.openDeleteModal();
   await wl.confirmDelete(infraId, 'normal', 1_500);
   await wl.waitUntilMciGone(infraId);
+});
+
+// ── 대상 CSP 마다: 같은 소스를 CSP 별로 옮긴다 (실행은 이어서, 결과는 모아서) ──────────────
+
+/**
+ * The CSPs this run migrates to, as `csp:region` pairs (TEST_TARGET_CSPS). Defaults to cloud A and B.
+ *
+ * The same five servers go to every CSP on the list. A recommendation answers for one CSP at a
+ * time, so each CSP gets its own target model and workflow; the workflows are started one after
+ * another without waiting, and the infra is waited for afterwards, all at once. A CSP that fails
+ * is recorded and the rest carry on.
+ */
+function targetCsps(): { csp: string; region: string }[] {
+  const raw =
+    process.env.TEST_TARGET_CSPS ||
+    `${process.env.CSP_A || 'aws'}:${process.env.REGION_A || 'ap-northeast-2'},` +
+      `${process.env.CSP_B || 'gcp'}:${process.env.REGION_B || 'asia-northeast3'}`;
+  return raw
+    .split(',')
+    .map(x => x.trim())
+    .filter(Boolean)
+    .map(x => {
+      const [csp, region] = x.split(':');
+      return { csp: csp.trim(), region: (region ?? '').trim() };
+    });
+}
+
+/** nameSeed allows 20 characters, so a CSP is shortened to two letters in it (taw-261215-061500). */
+const CSP_SEED: Record<string, string> = {
+  aws: 'aw',
+  azure: 'az',
+  gcp: 'gc',
+  ncp: 'nc',
+  alibaba: 'al',
+  ibm: 'ib',
+  nhn: 'nh',
+  tencent: 'tc',
+};
+
+function cspList(key: string): string[] {
+  return JSON.parse(recall(key) || '[]');
+}
+
+When(
+  '계획 모델로 대상 CSP 마다 인프라 마이그레이션을 시작한다',
+  async ({ page }) => {
+    const plan = scenarioState.planningModelName;
+    const started: string[] = [];
+    for (const { csp, region } of targetCsps()) {
+      try {
+        scenarioState.planningModelName = plan;
+        const base = `infra-${csp}`;
+        await recommendAndSaveTarget(page, csp, region, base);
+        await openLoadTestPorts(page, base, 'sw-wordpress');
+        const withPorts = `${base}-5555`;
+        await new JsonEditorPage(page).saveAsCustom(
+          uniqueName(withPorts),
+          descriptions.targetModel5555 +
+            specLabel(scenarioState.lastRecommendedSpec),
+        );
+
+        const seed = trackSeed(CSP_SEED[csp] ?? csp.slice(0, 2));
+        const name = `${workflowData.createNamePrefix}-${seed}`;
+        const models = new ModelsPage(page);
+        const wf = new WorkflowPage(page);
+        await models.openWorkflowEditorFromTarget(uniqueName(withPorts));
+        await wf.expectDesignerOpen();
+        await wf.fillWorkflowName(name, descriptions.infraWorkflow5555);
+        await wf.selectTaskInDesigner(workflowData.infraMigrationTask);
+        await wf.setTaskParam('query', 'nameSeed', seed);
+        await wf.saveWorkflow();
+        await waitForDagRegistered(page, name);
+        await wf.runHere();
+        remember(`seed:${csp}`, seed);
+        remember(`workflow:${csp}`, name);
+        started.push(csp);
+        console.log(`[csp] ${csp} 인프라 마이그레이션 시작 — ${name}`);
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e).split('\n')[0];
+        remember(`fail:${csp}`, `infra start: ${msg}`);
+        console.log(`[csp] ${csp} 시작 실패 — ${msg}`);
+        expect
+          .soft(false, `${csp} 인프라 마이그레이션을 시작하지 못했다: ${msg}`)
+          .toBe(true);
+        await new JsonEditorPage(page).close().catch(() => {});
+      }
+    }
+    scenarioState.planningModelName = plan;
+    remember('csps:started', JSON.stringify(started));
+    expect(started.length, '어느 CSP 로도 시작하지 못했다').toBeGreaterThan(0);
+  },
+);
+
+Then('대상 CSP 마다 인프라가 만들어지기를 기다린다', async ({ page }) => {
+  const ok: string[] = [];
+  for (const csp of cspList('csps:started')) {
+    const seed = recall(`seed:${csp}`) as string;
+    try {
+      const infraId = await waitForInfraCreated(page, seed);
+      const token = await getSessionToken(page);
+      const infra = await page.request
+        .post(`${config.baseURL}/api/cm-beetle/GetInfra`, {
+          headers: { Authorization: `Bearer ${token}` },
+          data: { pathParams: { nsId: testNamespace.id, infraId } },
+        })
+        .then(r => r.json())
+        .then(b => b?.responseData?.data ?? b?.responseData ?? {})
+        .catch(() => ({}));
+      const status = String(infra.status ?? '');
+      remember(`infra:${csp}`, infraId);
+      if (/^Running/.test(status) && !/Failed|Terminated/.test(status)) {
+        ok.push(csp);
+        console.log(`[csp] ${csp} 인프라 ${infraId} = ${status}`);
+      } else {
+        remember(`fail:${csp}`, `infra: ${status}`);
+        expect
+          .soft(false, `${csp} 인프라가 정상이 아니다: ${status}`)
+          .toBe(true);
+      }
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e).split('\n')[0];
+      remember(`fail:${csp}`, `infra: ${msg}`);
+      expect.soft(false, `${csp} 인프라를 확인하지 못했다: ${msg}`).toBe(true);
+    }
+  }
+  remember('csps:infra-ok', JSON.stringify(ok));
+  // The chain segments start from cloud A's infra.
+  const a = process.env.CSP_A || 'aws';
+  if (ok.includes(a)) remember('infra:a', recall(`infra:${a}`) as string);
+  const wl = new WorkloadPage(page);
+  await wl.gotoMci();
+  await wl.expectMciListLoaded();
+  console.log(
+    `[csp] 인프라 성공 ${ok.join(',') || '없음'} / 시작 ${cspList('csps:started').join(',')}`,
+  );
+  expect(ok.length, '인프라가 만들어진 CSP 가 없다').toBeGreaterThan(0);
+});
+
+When(
+  '{string} 타깃 SW 모델로 인프라가 만들어진 CSP 마다 소프트웨어 마이그레이션을 시작한다',
+  async ({ page }, swModelName: string) => {
+    const started: string[] = [];
+    for (const csp of cspList('csps:infra-ok')) {
+      try {
+        const infraName = recall(`infra:${csp}`) as string;
+        const name = `${workflowData.createNamePrefix}-sw-${CSP_SEED[csp] ?? csp}-${stamp()}`;
+        const models = new ModelsPage(page);
+        const wf = new WorkflowPage(page);
+        await models.openWorkflowEditorFromTarget(uniqueName(swModelName));
+        await wf.expectDesignerOpen();
+        await wf.fillWorkflowName(name, descriptions.softwareWorkflow);
+        await wf.selectTaskInDesigner(workflowData.softwareMigrationTask);
+        await wf.setTaskParam('query', 'infraId', infraName);
+        await wf.saveWorkflow();
+        await waitForDagRegistered(page, name);
+        await wf.runHere();
+        remember(`sw-workflow:${csp}`, name);
+        started.push(csp);
+        console.log(`[csp] ${csp} 소프트웨어 마이그레이션 시작 — ${name}`);
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e).split('\n')[0];
+        remember(`fail:${csp}`, `sw start: ${msg}`);
+        expect
+          .soft(
+            false,
+            `${csp} 소프트웨어 마이그레이션을 시작하지 못했다: ${msg}`,
+          )
+          .toBe(true);
+      }
+    }
+    remember('csps:sw-started', JSON.stringify(started));
+    expect(
+      started.length,
+      '어느 CSP 에도 소프트웨어 마이그레이션을 시작하지 못했다',
+    ).toBeGreaterThan(0);
+  },
+);
+
+/**
+ * Wait for every CSP's install and leave the count and the failures for each.
+ *
+ * Judged by the install having an outcome for every item, as the single-CSP segment does - a
+ * failed item is a result to report, not a reason to stop. The last CSP's run is left on screen.
+ */
+Then('CSP 마다 소프트웨어 설치가 끝나면 결과를 남긴다', async ({ page }) => {
+  const token = await getSessionToken(page);
+  const summary: string[] = [];
+  for (const csp of cspList('csps:sw-started')) {
+    const infraName = recall(`infra:${csp}`) as string;
+    const deadline = Date.now() + 60 * 60_000;
+    let rows: any[] = [];
+    while (Date.now() < deadline) {
+      rows = await readSoftwareStatuses(page, token, undefined, infraName);
+      if (
+        rows.length &&
+        rows.every(r => r.status === 'finished' || r.status === 'failed')
+      )
+        break;
+      await page.waitForTimeout(20_000);
+    }
+    const done = rows.filter(r => r.status === 'finished').length;
+    const failed = rows.filter(r => r.status === 'failed');
+    const line = `${csp}: ${done}/${rows.length} 완료, 실패 ${failed.length}건${failed.length ? ' — ' + failed.map(f => `${f.software_name}: ${String(f.error_message ?? '').slice(0, 80)}`).join(' | ') : ''}`;
+    summary.push(line);
+    console.log(`[csp] 설치 ${line}`);
+    expect.soft(rows.length, `${csp} 설치 기록이 없다`).toBeGreaterThan(0);
+  }
+  remember('csps:sw-summary', JSON.stringify(summary));
+  const last = cspList('csps:sw-started').slice(-1)[0];
+  if (last) {
+    const wf = new WorkflowPage(page);
+    await wf.gotoWorkflows();
+    await wf
+      .selectWorkflow(recall(`sw-workflow:${last}`) as string)
+      .catch(() => {});
+  }
+});
+
+When(
+  '인프라가 만들어진 CSP 마다 {string} 서버에 차례로 부하 테스트를 실행하고 결과를 확인한다',
+  async ({ page, request, $testInfo }, source: string) => {
+    for (const csp of cspList('csps:infra-ok')) {
+      try {
+        remember(`infra:${csp}`, recall(`infra:${csp}`) as string);
+        await runLoadTestOn(page, csp, source);
+        await confirmLoadTestResult(page, request, $testInfo);
+        await page.screenshot({
+          path: $testInfo.outputPath(`90-${csp}-부하결과.png`),
+          fullPage: false,
+        });
+        console.log(`[csp] ${csp} 부하 결과 확인`);
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e).split('\n')[0];
+        remember(`fail:${csp}`, `load: ${msg}`);
+        expect.soft(false, `${csp} 부하 테스트: ${msg}`).toBe(true);
+      }
+    }
+  },
+);
+
+Then('대상 CSP 마다 만든 인프라를 삭제한다', async ({ page }) => {
+  const wl = new WorkloadPage(page);
+  for (const csp of cspList('csps:started')) {
+    const infraId = recall(`infra:${csp}`);
+    if (!infraId) continue;
+    try {
+      await wl.gotoMci();
+      await wl.selectOnlyMci(infraId);
+      await wl.openDeleteModal();
+      await wl.confirmDelete(infraId, 'normal', 1_500);
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e).split('\n')[0];
+      expect.soft(false, `${csp} 인프라 삭제: ${msg}`).toBe(true);
+    }
+  }
+  for (const csp of cspList('csps:started')) {
+    const infraId = recall(`infra:${csp}`);
+    if (infraId)
+      await wl
+        .waitUntilMciGone(infraId)
+        .catch(e =>
+          expect
+            .soft(false, `${csp} 인프라가 사라지지 않았다: ${e}`)
+            .toBe(true),
+        );
+  }
 });

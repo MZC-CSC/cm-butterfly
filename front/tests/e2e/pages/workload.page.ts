@@ -118,6 +118,31 @@ export class WorkloadPage {
   }
 
   /**
+   * Choose this infra and nothing else, so its detail opens.
+   *
+   * `selectMci` adds to the selection (a bulk delete relies on that), and the list keeps what was
+   * chosen while you stay on the screen. Choosing a second infra after a first one leaves both
+   * ticked, and with two chosen the detail panel shows nothing - the Server tab is not there to
+   * press (2026-12-15, the second load test). Other rows are cleared first. mirinae marks a chosen
+   * row with `tr-selected`, not `selected`.
+   */
+  async selectOnlyMci(infraName: string): Promise<void> {
+    const others = this.page.locator(
+      `tr.tr-selected:not(:has([data-infra-id="${infraName}"])):not(:has([data-infra-uid="${infraName}"]))`,
+    );
+    for (let n = await others.count(); n > 0; n = await others.count()) {
+      await humanClick(
+        others
+          .first()
+          .locator('td.select-checkbox .p-checkbox, input[type="checkbox"]')
+          .first(),
+      );
+      await expect(others).toHaveCount(n - 1, { timeout: 5_000 });
+    }
+    await this.selectMci(infraName);
+  }
+
+  /**
    * Is this row already chosen?
    *
    * mirinae does not put the state on a standard input - the row carries a `selected` class
@@ -197,9 +222,24 @@ export class WorkloadPage {
     });
   }
 
-  /** Select a node (click the card). If the card with the given name is absent, select the first node card. */
+  /**
+   * Select a node by clicking its card.
+   *
+   * ★ This used to click `nodeCard(name).or(anyNodeCard).first()`. A union picks the first match in
+   *   page order, so it clicked the first card even when the named one was there - with five servers
+   *   the load test went to the wrong machine (2026-12-15). A named card is now required; only an
+   *   empty name, from callers that cannot know the generated name, takes the first card.
+   */
   async selectNode(nodeName: string): Promise<void> {
-    await humanClick(this.nodeCard(nodeName).or(this.anyNodeCard).first());
+    if (!nodeName) {
+      await humanClick(this.anyNodeCard.first());
+      return;
+    }
+    const card = this.nodeCard(nodeName).first();
+    await expect(card, `서버 카드 ${nodeName} 이 목록에 없다`).toBeVisible({
+      timeout: 20_000,
+    });
+    await humanClick(card);
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -888,7 +928,7 @@ export class WorkloadPage {
       //   To see the results again, the selection must be rebuilt from scratch.
       await this.gotoMci();
       await this.expectMciListLoaded();
-      await this.selectMci(infraName);
+      await this.selectOnlyMci(infraName);
       await this.openServerTab();
       await this.selectNode(nodeName);
       await this.openEvaluatePerfTab().catch(() => {});

@@ -366,7 +366,11 @@ let loadTiming: LoadTestTiming | undefined;
  * (b) whether it finished but the console can't render it.
  * The elapsed time is attached to the report — it occasionally takes very long, so we keep the number.
  */
-Then('부하 테스트 결과가 조회된다', async ({ page, request, $testInfo }) => {
+export async function confirmLoadTestResult(
+  page: import('@playwright/test').Page,
+  request: APIRequestContext,
+  $testInfo: import('@playwright/test').TestInfo,
+): Promise<void> {
   test.setTimeout(60 * 60_000); // inherit generous scenario budget (was test.setTimeout(20 * 60_000);, capped the whole test)
   const { WorkloadPage } = await import('../pages/workload.page');
   const wl = new WorkloadPage(page);
@@ -402,9 +406,11 @@ Then('부하 테스트 결과가 조회된다', async ({ page, request, $testInf
       );
     }
 
+    // The node the run step picked (it records it); the configured name is only for flows that
+    // never knew which node they used.
     await wl.expectLoadTestResult(
       scenarioState.infraName ?? workload.infraName,
-      workload.nodeName,
+      scenarioState.nodeId ?? workload.nodeName,
     );
     timing.visibleAtSec = Math.round((Date.now() - timing.submittedAt) / 1000);
   } finally {
@@ -415,4 +421,8 @@ Then('부하 테스트 결과가 조회된다', async ({ page, request, $testInf
       Number(workload.loadTest.duration),
     );
   }
-});
+}
+
+Then('부하 테스트 결과가 조회된다', async ({ page, request, $testInfo }) =>
+  confirmLoadTestResult(page, request, $testInfo),
+);
