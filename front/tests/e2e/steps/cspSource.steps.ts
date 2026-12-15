@@ -73,13 +73,58 @@ Then('목록에 클라우드 유형으로 보인다', async ({ page }) => {
   await new CspSourcePage(page).expectGroupShownAsCloud(groupName, cspAccess());
 });
 
-// 존은 선택 항목이다. cm-honeybee 는 리전을 "<리전>/<존>" 으로도 받는다.
+// cm-honeybee 0.7.2 부터 존이 필요한 CSP(ibm·tencent·gcp·kt)만 region_keys 에 Zone 을 준다.
+// 시험 계정(AWS)으로 양쪽을 다 보려고 그 응답의 region_keys 만 바꿔 끼운다. 리전·존 목록은
+// 실제 계정에서 읽은 그대로다.
+// Each scenario gets a new page, so the route is set once per page and the keys it answers with
+// can change within a scenario (register as one kind, edit as the other).
+let zoneKeys: string[] = [];
+const routed = new WeakSet<object>();
+async function answerRegionKeys(page: any, keys: string[]) {
+  if (!routed.has(page)) {
+    routed.add(page);
+    await page.route('**/api/cm-honeybee/get-csp', async (route: any) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      const info = body?.responseData ?? body;
+      if (info) info.region_keys = zoneKeys;
+      await route.fulfill({ response: res, json: body });
+    });
+  }
+  zoneKeys = keys;
+}
+
+Given(
+  'cm-honeybee 가 이 CSP 는 존이 있어야 한다고 알려 준다',
+  async ({ page }) => {
+    await answerRegionKeys(page, ['Region', 'Zone']);
+  },
+);
+When(
+  'cm-honeybee 가 이 CSP 는 존이 있어야 한다고 알려 주고',
+  async ({ page }) => {
+    await answerRegionKeys(page, ['Region', 'Zone']);
+  },
+);
+Given(
+  'cm-honeybee 가 이 CSP 는 존을 쓰지 않는다고 알려 준다',
+  async ({ page }) => {
+    await answerRegionKeys(page, ['Region']);
+  },
+);
+
 let pickedZone = '';
 let registeredRegionName = '';
 
-Then('존 칸은 비어 있고 등록 버튼이 열린다', async ({ page }) => {
+Then('존 칸은 비어 있고 등록 버튼이 잠겨 있다', async ({ page }) => {
   const csp = new CspSourcePage(page);
   expect(await csp.zoneValue()).toBe('');
+  expect(await csp.isAddEnabled()).toBe(false);
+});
+
+Then('존 칸이 없고 등록 버튼이 열린다', async ({ page }) => {
+  const csp = new CspSourcePage(page);
+  await expect(page.getByTestId('csp-source-zone')).toHaveCount(0);
   expect(await csp.isAddEnabled()).toBe(true);
 });
 
