@@ -106,7 +106,10 @@ cleanup() {
   #   날렸다(2026-08-19). SIGINT 를 주고 끝날 때까지 기다린다.
   if [ -n "${FFMPEG_PID:-}" ]; then
     kill -INT "$FFMPEG_PID" 2>/dev/null
-    for _ in $(seq 1 30); do
+    # 30 s was not enough on a busy host: with another ffmpeg encoding beside it, the faststart
+    # rewrite of a seven- or eight-minute take ran past it and the take was killed mid-write
+    # (2026-12-15, two segments lost). Wait up to three minutes.
+    for _ in $(seq 1 180); do
       kill -0 "$FFMPEG_PID" 2>/dev/null || break
       sleep 1
     done
