@@ -2408,3 +2408,24 @@ Then('대상 CSP 마다 만든 인프라를 삭제한다', async ({ page }) => {
         );
   }
 });
+
+/**
+ * The chain's infra, when the chain segment made one. The multi-CSP clean-up must not stop on a
+ * chain that failed - the per-CSP infra after it would be left running.
+ */
+Then(
+  '{string} 번 트랙이 만든 인프라가 있으면 삭제한다',
+  async ({ page }, track: string) => {
+    const infraId = recall(`infra:${track}`);
+    if (!infraId) {
+      console.log(`[csp] ${track} 트랙 인프라 없음 — 건너뜀`);
+      return;
+    }
+    const wl = new WorkloadPage(page);
+    await wl.gotoMci();
+    await wl.selectOnlyMci(infraId);
+    await wl.openDeleteModal();
+    await wl.confirmDelete(infraId, 'normal', 1_500);
+    await wl.waitUntilMciGone(infraId);
+  },
+);
