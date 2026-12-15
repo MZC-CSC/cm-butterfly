@@ -201,7 +201,7 @@ export class ObjectStoragePage {
 
   /**
    * 소스·계획 모델 상세 아래 버킷 표에 그 버킷이 *수집한 값*으로 들어 있다.
-   * 수집하지 않은 값은 '-' 로 남으므로, 버저닝이 on/off 이고 크기가 채워졌는지로 판정한다.
+   * 수집하지 않은 값은 '-' 로 남으므로, 버저닝이 on/off 로 채워졌는지로 판정한다.
    */
   async expectCollectedBucketInModel(
     name: string,
@@ -221,10 +221,8 @@ export class ObjectStoragePage {
       await row.getAttribute('data-versioning'),
       '버저닝이 수집되지 않았다',
     ).toMatch(/^(on|off)$/);
-    expect(
-      await row.getAttribute('data-size'),
-      '크기가 수집되지 않았다',
-    ).not.toBe('-');
+    // Size is not judged: the migration carries the bucket's settings, not its objects, and an empty
+    // bucket has no size to show (cm-honeybee leaves a zero out), which is not a failure to collect.
     // Back to Details: the steps that follow (recommend link, lineage) read that tab.
     await humanClick(this.page.getByRole('tab', { name: /^\s*Details\s*$/ }));
   }

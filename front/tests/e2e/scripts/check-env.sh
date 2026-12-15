@@ -52,7 +52,10 @@ else say "콘솔 $HOST" "❌ 응답 $code — 서버가 꺼져 있을 수 있다
 # 되돌린다**(REMOTE-SERVER-LIFECYCLE §5.4). 어제 걸어 둔 것은 오늘 소용이 없다. 한 벌을 찍는 데
 # 25분이 걸리므로 그 사이에 종료 시각이 걸리면 중간부터 통째로 날아간다 — 실제로 그렇게
 # 구간 4~9 를 잃었다(2026-07-30, 도메인이 사라져 ERR_NAME_NOT_RESOLVED).
-if command -v aws >/dev/null 2>&1; then
+# A platform that is not in our account (the consortium's) has no such tag to look at.
+if [ "${E2E_SKIP_STOPHOLD:-}" = 1 ]; then
+  say "자동 종료 보류" "확인 안 함 — 우리 계정의 서버가 아니다"
+elif command -v aws >/dev/null 2>&1; then
   # A recording goes through a stand-in name (E2E_PUBLIC_HOST, mapped in /etc/hosts) so the internal
   # name stays out of the take; the server's tag carries the real one.
   hold="$(aws ec2 describe-instances --region ap-northeast-2 \

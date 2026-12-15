@@ -23,6 +23,8 @@ const run = {
   targetModel: '',
   bucketsBefore: [] as string[],
   created: [] as string[],
+  // True when the cloud source service was handed to us (TEST_OS_SOURCE_GROUP): never deleted.
+  borrowed: false,
 };
 
 Given('오브젝트 스토리지 화면을 연다', async ({ page }) => {
@@ -71,7 +73,19 @@ Given('시험용 계정으로 클라우드 소스 서비스를 등록한다', as
     targetModel: '',
     bucketsBefore: [],
     created: [],
+    borrowed: false,
   });
+  // Where the cloud's credential is not ours (the consortium's environment), the service it registered
+  // for us is used and never deleted (2026-12-14).
+  const given = process.env.TEST_OS_SOURCE_GROUP;
+  if (given) {
+    run.group = given;
+    run.borrowed = true;
+    const sources = new SourceServicesPage(page);
+    await sources.gotoCloud();
+    await sources.selectGroup(given);
+    return;
+  }
   const access = cspAccess();
   run.group = uniqueName('e2e-os-csp');
   const sources = new SourceServicesPage(page);
@@ -234,11 +248,13 @@ Then('새 버킷이 이행된 버킷 목록에 보이고 비어 있다', async (
 });
 
 Then('만든 버킷을 지우면 목록에서 사라진다', async ({ page }) => {
+  if (process.env.E2E_KEEP_RESOURCES === '1') return; // kept for the testers to look at
   const os = new ObjectStoragePage(page);
   for (const id of run.created) await os.deleteBucket(id);
 });
 
 Then('이번에 만든 모델과 소스 서비스를 지운다', async ({ page }) => {
+  if (process.env.E2E_KEEP_RESOURCES === '1') return;
   const os = new ObjectStoragePage(page);
   // 계보로 참조되는 모델은 지워지지 않으므로 목표 → 계획 → 소스 순서로 지운다.
   if (run.targetModel) await os.deleteModel('target', run.targetModel);
@@ -249,7 +265,7 @@ Then('이번에 만든 모델과 소스 서비스를 지운다', async ({ page }
   )
     await os.deleteModel('source', run.collectedPlanningModel);
   if (run.sourceModel) await os.deleteModel('source', run.sourceModel);
-  if (run.group) {
+  if (run.group && !run.borrowed) {
     const sources = new SourceServicesPage(page);
     await sources.gotoCloud();
     await sources.selectGroup(run.group);

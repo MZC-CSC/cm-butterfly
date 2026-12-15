@@ -1038,6 +1038,35 @@ export class WorkloadPage {
     await this.confirmLifecycle();
   }
 
+  /**
+   * Watch the list until every node of the infra reads Suspended.
+   *
+   * The Status column reads like "Suspended:2 (R:0/2)". Judged from the row text, as a person reads it,
+   * with a reload between looks since the list does not follow a suspend on its own.
+   */
+  async waitUntilSuspended(
+    infraName: string,
+    timeoutMs = 10 * 60_000,
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const text =
+        (await this.mciRow(infraName)
+          .innerText()
+          .catch(() => '')) || '';
+      if (/Suspended:\s*[1-9]/.test(text) && !/Running:\s*[1-9]/.test(text)) {
+        return;
+      }
+      expect(
+        Date.now() < deadline,
+        `The nodes of the "${infraName}" infra never all reached Suspended. Current status: ${text.replace(/\s+/g, ' ').trim()}`,
+      ).toBeTruthy();
+      await this.page.waitForTimeout(15_000);
+      await this.page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+      await this.expectMciListLoaded().catch(() => {});
+    }
+  }
+
   // ─────────────────────────────────────────────────────────────
   // Lifecycle control — GetControlInfra / GetControlInfraNode (cb-tumblebug)
   // ─────────────────────────────────────────────────────────────

@@ -866,5 +866,8 @@ Given('생성된 인프라의 노드 목록이 보인다', async ({ page }) => {
 
 /** Step "first clean up the workload left by a previous run" — if a dead infra with the same name (infra101) remains, remove it before starting */
 Given('앞선 실행이 남긴 워크로드를 정리한다', async ({ page }) => {
+  // On a shared environment (the consortium's) an infra of that name may be someone else's, so only
+  // what this run made is ever deleted there (2026-12-14).
+  if (process.env.E2E_SHARED_ENV === '1') return;
   await new WorkloadPage(page).removeStaleInfra(workload.infraName);
 });

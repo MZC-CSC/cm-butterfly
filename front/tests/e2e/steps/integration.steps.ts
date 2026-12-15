@@ -1070,6 +1070,19 @@ Given(
   },
 );
 
+// Where the resources must stay for the testers to look at (the consortium's environment), the
+// infra is suspended rather than deleted (2026-12-14).
+Given(
+  '{string} 번 트랙이 만든 인프라를 일시 중지한다',
+  async ({ page }, track: string) => {
+    const infraId = infraFor(track);
+    const wl = new WorkloadPage(page);
+    await wl.stopInstance(infraId);
+    await wl.expectLifecycleModalClosed();
+    await wl.waitUntilSuspended(infraId);
+  },
+);
+
 // ── 구간7·8: software, judged by the install rather than the run ────────
 
 When(
@@ -1737,4 +1750,178 @@ Then('노드 상세의 사양이 {string} 이다', async ({ page }, spec: string
   await expect(cell, `사양이 ${spec} 이 아니다`).toContainText(spec, {
     timeout: 10_000,
   });
+});
+
+// ── v0.7.0 구간8: a workflow put together by hand, one task taking the other's result ──
+
+/**
+ * A new workflow whose first task looks up a target model and whose second migrates it, the body
+ * of the second filled field by field from the first task's result.
+ *
+ * ★ The workflow a target model generates looks the same on the canvas, but it does not use Task
+ *   to Task: its migration body is a copy of the model taken when the workflow was made, and the
+ *   lookup's result goes nowhere. Here the person builds it from Add, so the migration gets
+ *   whatever the lookup returns when it runs - which is the point of the feature. (2026-12-14
+ *   user decision; analysis ANALYSIS-BAR-2387-구간8-직접조립워크플로우-TaskToTask)
+ */
+const T2T_LOOKUP = 'get_target_model';
+const T2T_MIGRATE = 'migrate_infra';
+// Each body field comes from the lookup's `cloudInfraModel`; `lineage` from its top level, so the
+// infra still names the models it came from.
+const T2T_FIELDS: Array<[string, string]> = [
+  ['description', '$.cloudInfraModel.description'],
+  ['status', '$.cloudInfraModel.status'],
+  ['targetCloud', '$.cloudInfraModel.targetCloud'],
+  ['targetInfra', '$.cloudInfraModel.targetInfra'],
+  ['targetK8sCluster', '$.cloudInfraModel.targetK8sCluster'],
+  ['targetVNet', '$.cloudInfraModel.targetVNet'],
+  ['targetSshKey', '$.cloudInfraModel.targetSshKey'],
+  ['targetSpecList', '$.cloudInfraModel.targetSpecList'],
+  ['targetOsImageList', '$.cloudInfraModel.targetOsImageList'],
+  ['targetSecurityGroupList', '$.cloudInfraModel.targetSecurityGroupList'],
+  ['lineage', '$.lineage'],
+];
+
+async function targetModelId(page: Page, name: string): Promise<string> {
+  const token = await getSessionToken(page);
+  const models = await page.request
+    .post(`${config.baseURL}/api/cm-damselfly/GetModels`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { queryParams: { modelStage: 'target' } },
+    })
+    .then(r => r.json())
+    .then(b => b?.responseData ?? [])
+    .catch(() => []);
+  const hit = (Array.isArray(models) ? models : []).find(
+    (m: any) => m?.userModelName === name,
+  );
+  expect(hit?.id, `목표 모델 "${name}" 이 cm-damselfly 에 없다`).toBeTruthy();
+  return hit.id as string;
+}
+
+/** Open the task that was dropped last and give it a name a person would choose. */
+async function nameDroppedTask(page: Page, wf: WorkflowPage, name: string) {
+  await humanClick(page.locator('.sqd-step-task').last());
+  await expect(wf.taskEditorPanel).toBeVisible({ timeout: 15_000 });
+  await wf.renameSelectedTask(name);
+}
+
+Given(
+  '새 워크플로우에 {string} 타깃 모델을 조회하는 태스크를 놓는다',
+  async ({ page }, model: string) => {
+    const wf = new WorkflowPage(page);
+    const modelName = uniqueName(model);
+    const id = await targetModelId(page, modelName);
+    await wf.gotoWorkflows();
+    await wf.startNewWorkflowFromList();
+    const name = `t2t-${stamp()}`;
+    await wf.fillWorkflowName(
+      name,
+      `Look up target model ${modelName} and migrate it with the result`,
+    );
+    await wf.dropFromPaletteOnEmptyCanvas(
+      'damselfly_task_get_cloud_infra_model',
+    );
+    await nameDroppedTask(page, wf, T2T_LOOKUP);
+    await wf.setTaskParam('path', 'id', id);
+    await wf.setTaskParam('query', 'modelType', 'cloud');
+    scenarioState.t2tWorkflowName = name;
+  },
+);
+
+Given('그 뒤에 마이그레이션 태스크를 놓는다', async ({ page }) => {
+  const wf = new WorkflowPage(page);
+  await wf.dragFromPalette('beetle_task_infra_migration', T2T_LOOKUP);
+  await nameDroppedTask(page, wf, T2T_MIGRATE);
+  const seed = trackSeed('t2t');
+  await wf.setTaskParam('path', 'nsId', testNamespace.id);
+  await wf.setTaskParam('query', 'nameSeed', seed);
+  scenarioState.t2tSeed = seed;
+  // Show what a dropped component starts with: the API's example values in every body field.
+  await page
+    .getByTestId('wf-field-ref-add-body_params.description')
+    .scrollIntoViewIfNeeded();
+  await page.waitForTimeout(1500);
+});
+
+/**
+ * ★ A component dropped from the palette starts with the API's example values in every body field, and
+ *   whatever is not replaced goes out as it is - the example NLB entry pointed at a node group called
+ *   "string" and cm-beetle refused the whole request (2026-12-14). The model has no NLB, so the entry
+ *   is removed, on screen, as a person would have to today.
+ */
+Given('쓰지 않는 NLB 예시 항목을 지운다', async ({ page }) => {
+  const toggle = page.getByTestId('wf-toggle-body_params.targetNlbList');
+  const remove = page.getByTestId(
+    'wf-array-remove-body_params.targetNlbList[0]',
+  );
+  if (!(await remove.isVisible().catch(() => false))) {
+    await toggle.scrollIntoViewIfNeeded();
+    await humanClick(toggle);
+  }
+  await expect(remove).toBeVisible({ timeout: 10_000 });
+  await remove.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(1200);
+  for (let i = 0; i < 5 && (await remove.isVisible().catch(() => false)); i++)
+    await humanClick(remove);
+  await expect(remove).toHaveCount(0);
+  await page.waitForTimeout(800);
+});
+
+When('본문을 조회 결과에서 필드마다 고르면', async ({ page }) => {
+  const wf = new WorkflowPage(page);
+  for (const [field, path] of T2T_FIELDS) {
+    await wf.referenceAdd(field).scrollIntoViewIfNeeded();
+    await humanClick(wf.referenceAdd(field));
+    await expect(wf.referencePicker).toBeVisible({ timeout: 15_000 });
+    await wf.chooseReferenceValue(T2T_LOOKUP, path);
+    await page.waitForTimeout(600);
+    await wf.applyReference();
+    // Picking stays on after a value is applied; leave it before the next field.
+    const stop = page.getByTestId('wf-ref-pick-cancel');
+    if (await stop.isVisible().catch(() => false)) await humanClick(stop);
+    await expect(wf.referenceValue(field)).toContainText(
+      path.replace('$.', ''),
+    );
+  }
+});
+
+Then(
+  '마이그레이션 본문의 칸들이 조회 태스크의 값으로 표시된다',
+  async ({ page }) => {
+    const wf = new WorkflowPage(page);
+    for (const [field] of T2T_FIELDS)
+      await expect(wf.referenceValue(field)).toContainText(T2T_LOOKUP);
+  },
+);
+
+When('직접 만든 워크플로우를 저장하고 실행하면', async ({ page }) => {
+  const wf = new WorkflowPage(page);
+  const name = scenarioState.t2tWorkflowName as string;
+  await wf.closeTaskEditor().catch(() => {});
+  await wf.saveWorkflow();
+  await waitForDagRegistered(page, name);
+  await wf.runHere();
+  remember('workflow:t2t', name);
+  remember('workflow:last', name);
+  const infraId = await waitForInfraCreated(
+    page,
+    scenarioState.t2tSeed as string,
+    wf,
+  );
+  scenarioState.infraName = infraId;
+  scenarioState.infraId = infraId;
+  remember('infra:t2t', infraId);
+});
+
+/** Segment 8b runs on our environment only, so the clean-up deletes its infra only when there is one. */
+Given('구간 8b 를 돌렸다면 그 인프라를 삭제한다', async ({ page }) => {
+  const infraId = recall('infra:t2t');
+  if (!infraId) return;
+  const wl = new WorkloadPage(page);
+  await wl.gotoMci();
+  await wl.selectMci(infraId);
+  await wl.openDeleteModal();
+  await wl.confirmDelete(infraId, 'normal', 1_500);
+  await wl.waitUntilMciGone(infraId);
 });

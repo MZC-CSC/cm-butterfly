@@ -55,6 +55,9 @@ export const scenarioState: {
   swMigrationRows?: any[];
   /** Kinds of software checked so far, reported together by the install-result summary step. */
   swResultKinds?: string[];
+  /** 구간8: the workflow put together by hand and the name seed of the infra it makes. */
+  t2tWorkflowName?: string;
+  t2tSeed?: string;
   /** Whether the nginx targeted by the load test came up *via software migration* */
   nginxFromMigration?: boolean;
   /** File name the browser was given for the last connection export (checked by the export step) */
