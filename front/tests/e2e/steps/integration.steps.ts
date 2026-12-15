@@ -2249,7 +2249,29 @@ Then('대상 CSP 마다 인프라가 만들어지기를 기다린다', async ({ 
         .then(r => r.json())
         .then(b => b?.responseData?.data ?? b?.responseData ?? {})
         .catch(() => ({}));
-      const status = String(infra.status ?? '');
+      let status = String(infra.status ?? '');
+      // Some CSPs bring the last node up a few minutes after the others. Judge once every node had
+      // its chance, not at the first partial answer.
+      const until = Date.now() + 15 * 60_000;
+      while (/^Partial|Creating|Preparing/.test(status) && Date.now() < until) {
+        console.log(
+          `[csp] ${csp} ${infraId} = ${status}, waiting for the rest`,
+        );
+        await page.waitForTimeout(30_000);
+        const tk = await getSessionToken(page);
+        status = await page.request
+          .post(`${config.baseURL}/api/cm-beetle/GetInfra`, {
+            headers: { Authorization: `Bearer ${tk}` },
+            data: { pathParams: { nsId: testNamespace.id, infraId } },
+          })
+          .then(r => r.json())
+          .then(b =>
+            String(
+              (b?.responseData?.data ?? b?.responseData ?? {}).status ?? status,
+            ),
+          )
+          .catch(() => status);
+      }
       remember(`infra:${csp}`, infraId);
       if (/^Running/.test(status) && !/Failed|Terminated/.test(status)) {
         ok.push(csp);

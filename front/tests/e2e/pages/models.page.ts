@@ -864,7 +864,13 @@ export class ModelsPage {
   async openWorkflowEditorFromTarget(targetName: string): Promise<void> {
     await this.gotoTargetModels();
     await this.selectModel(targetName);
-    await humanClick(this.page.getByTestId('target-make-workflow'));
+    // A row clicked while the list is still settling after a save can stay unselected, leaving no
+    // detail and no button to press (seen on the 7-CSP run). Press the row again once if so.
+    const make = this.page.getByTestId('target-make-workflow');
+    if (!(await make.isVisible({ timeout: 5_000 }).catch(() => false))) {
+      await humanClick(this.modelRow(targetName).first());
+    }
+    await humanClick(make);
   }
 
   // ── SW (software) model recommendation (same process as infra: source SW model → recommend → save target SW model) ──
