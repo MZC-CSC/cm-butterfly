@@ -30,10 +30,19 @@ export class RegionSelectControl {
       /disabled/,
       { timeout: 20_000 },
     );
-    await humanClick(this.root.locator('.dropdown-button'));
-    await expect(this.root.locator('.p-search input')).toBeFocused({
-      timeout: 5_000,
-    });
+    const button = this.root.locator('.dropdown-button');
+    const search = this.root.locator('.p-search input');
+    await humanClick(button);
+    // Reopening right after allOptions()/matchesFor() closed the menu can land while it is
+    // still closing, and the click is swallowed. Press once more if the menu did not open.
+    const opened = await expect(search)
+      .toBeFocused({ timeout: 2_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!opened) {
+      await humanClick(button);
+      await expect(search).toBeFocused({ timeout: 5_000 });
+    }
     // The search text stays from the last pick, so the menu reopens narrowed to it.
     // Clear it first, as a user would.
     await this.page.keyboard.press('ControlOrMeta+A');
