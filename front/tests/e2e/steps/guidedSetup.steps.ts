@@ -120,3 +120,80 @@ Then('펼쳐진 절차에 화면 버튼 모양의 표시가 보인다', async ({
   await expect(chip).toBeVisible({ timeout: 10_000 });
   await expect(chip).not.toBeEmpty();
 });
+
+/*
+  The welcome and the first-visit redirect are for a console with nothing registered. Step 1 also
+  covers "a source service with no connection under it", and that state was being greeted with
+  "There is nothing here yet" (v0.7.0 web integration test, #13). The source group list is fixed
+  here so the case does not depend on what the server holds.
+*/
+const LIST_SOURCE_GROUP = '**/api/cm-honeybee/list-source-group';
+
+async function answerSourceGroups(
+  page: import('@playwright/test').Page,
+  groups: unknown[],
+) {
+  await page.route(LIST_SOURCE_GROUP, route =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        responseData: { source_group: groups },
+        status: { code: 200, message: 'OK' },
+      }),
+    }),
+  );
+}
+
+Given('소스 서비스는 있고 연결은 없는 상태다', async ({ page }) => {
+  await answerSourceGroups(page, [
+    {
+      id: 'e2e-group-without-connection',
+      name: 'e2e-group-without-connection',
+      connection_info_status_count: { connection_info_total: 0 },
+    },
+  ]);
+});
+
+Given('소스 서비스가 하나도 없는 상태다', async ({ page }) => {
+  await answerSourceGroups(page, []);
+});
+
+/*
+  The welcome is remembered in the browser, and read once when the console loads, so the
+  reader's choice is cleared and the console loaded again - as a first visit in a new browser.
+*/
+Given('이 브라우저에서 환영 창을 아직 보지 않았다', async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.removeItem('cmig.guidedSetup.welcomeSeen');
+    localStorage.removeItem('cmig.guidedSetup.off');
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+});
+
+Then('환영 창이 뜨지 않는다', async ({ page }) => {
+  await expect(page.getByTestId('migration-guide-page')).toBeVisible({
+    timeout: 20_000,
+  });
+  // The guide decides the welcome once its progress is read; wait for a step to be marked current.
+  await expect(
+    page.locator(
+      '[data-testid^="migration-guide-step-"][data-step-state="current"]',
+    ),
+  ).toHaveCount(1, { timeout: 20_000 });
+  await expect(page.getByTestId('guided-setup-welcome')).toHaveCount(0);
+});
+
+Then('환영 창이 뜬다', async ({ page }) => {
+  await expect(page.getByTestId('guided-setup-welcome')).toBeVisible({
+    timeout: 20_000,
+  });
+});
+
+Then('첫 단계가 연결을 추가하라고 안내한다', async ({ page }) => {
+  const step = page.getByTestId('migration-guide-step-source-service');
+  await expect(step).toHaveAttribute('data-step-state', 'current', {
+    timeout: 20_000,
+  });
+  await expect(step).toContainText('Register Source Connection');
+});
