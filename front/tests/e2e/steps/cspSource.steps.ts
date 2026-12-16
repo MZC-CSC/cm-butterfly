@@ -228,7 +228,7 @@ Then('수정 요청에 크리덴셜 전체가 실린다', async () => {
 // The connection name the add dialog filled in for the picked VM. It is what gets saved, so
 // later steps find the connection by it.
 let pickedConnName = '';
-const DEFAULT_NAME = /^vm-[A-Za-z0-9-]+-[0-9a-f]{10}$/;
+const DEFAULT_NAME = /^vm-[a-z0-9-]+-[0-9a-f]{10}$/;
 
 function escapeRe(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -433,37 +433,37 @@ Then('VM 연결의 수정 창에는 SSH 입력 칸이 있다', async ({ page }) 
 // The ids differ only after the first 50 characters, which is where the old name was cut.
 const AZURE_PREFIX =
   '/subscriptions/00000000-0000-0000-0000-000000000e2e/resourceGroups/E2E-NAME-TEST/providers/Microsoft.Compute/virtualMachines/';
-// One short name, one longer than the 30 characters kept, and one with no name (the
-// readable part then comes from the end of the id, the VM name for Azure).
+// Display names as a CSP can give them, with the readable part the console must make of
+// each: kept as is; lowercased, symbols and Korean turned into hyphens and cut at 30
+// characters; a Korean-only name replaced by the id's last segment (the VM name on Azure);
+// and nothing readable at all, which leaves only the hash.
 const AZURE_VMS = [
-  { vm: 'e2e-web-01', name: 'e2e-web-01' },
-  { vm: 'e2e-web-02', name: 'e2e-web-02-with-a-rather-long-display-name' },
-  { vm: 'tb52h7nf0hai4b8t6gnj', name: '' },
-].map(({ vm, name }) => ({
+  { vm: 'e2e-web-01', name: 'e2e-web-01', readable: 'e2e-web-01' },
+  {
+    vm: 'e2e-web-02',
+    name: 'Web Server #02 (Prod) \u2014 \uc6b4\uc601 \uc6f9 with long name',
+    readable: 'web-server-02-prod-with-long-n',
+  },
+  {
+    vm: 'tb52h7nf0hai4b8t6gnj',
+    name: '\uc6f9\uc11c\ubc84',
+    readable: 'tb52h7nf0hai4b8t6gnj',
+  },
+  { vm: '\uac00\uc0c1\uba38\uc2e0', name: '', readable: '' },
+].map(({ vm, name, readable }) => ({
   resource_type: 'vm',
   resource_id: `${AZURE_PREFIX}${vm}`,
   name,
+  readable,
   extra: { zone: '1' },
 }));
-
-// The readable part as the console makes it: the name (or the id's last segment) with only
-// letters, digits and hyphens, cut at 30 characters.
-function readablePart(name: string, resourceId: string): string {
-  const safe = (t: string) =>
-    t
-      .replace(/[^A-Za-z0-9-]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '');
-  const part = safe(name) || safe(resourceId.split('/').pop() ?? '');
-  return part.slice(0, 30).replace(/-$/, '');
-}
 
 let mockedSgId = '';
 let createdNames: string[] = [];
 let shownNames: string[] = [];
 
 When(
-  '그 서비스의 연결 추가에서 ID 앞부분이 같은 Azure VM 3대가 탐색되어 모두 고르면',
+  '그 서비스의 연결 추가에서 ID 앞부분이 같은 Azure VM 4대가 탐색되어 모두 고르면',
   async ({ page }) => {
     // Discover answers with the Azure-like list; adding is answered here too, so nothing is
     // saved in cm-honeybee (the account behind this group has no such VMs).
@@ -514,7 +514,9 @@ Then(
         .digest('hex')
         .slice(0, 10);
       const name = await csp.connectionNameFor(vm.resource_id);
-      expect(name).toBe(`vm-${readablePart(vm.name, vm.resource_id)}-${hash}`);
+      expect(name).toBe(
+        vm.readable ? `vm-${vm.readable}-${hash}` : `vm-${hash}`,
+      );
       shownNames.push(name);
     }
     expect(new Set(shownNames.map(n => n.toLowerCase())).size).toBe(
@@ -525,12 +527,49 @@ Then(
   },
 );
 
+// The default rule is checked name by name in the step above; these two name the cases.
+Then(
+  '대문자·공백·기호가 든 VM 이름은 소문자와 하이픈으로 바뀌고 30자로 잘린다',
+  async () => {
+    expect(shownNames[1]).toMatch(
+      /^vm-web-server-02-prod-with-long-n-[0-9a-f]{10}$/,
+    );
+  },
+);
+
+Then(
+  '한글로만 된 VM 이름은 자원 ID 끝 조각으로, 그것도 한글이면 해시만으로 이름이 채워진다',
+  async () => {
+    expect(shownNames[2]).toMatch(/^vm-tb52h7nf0hai4b8t6gnj-[0-9a-f]{10}$/);
+    expect(shownNames[3]).toMatch(/^vm-[0-9a-f]{10}$/);
+  },
+);
+
+When('두 번째 VM 의 이름에 대문자·한글·공백을 넣으면', async ({ page }) => {
+  await new CspSourcePage(page).setConnectionName(
+    AZURE_VMS[1].resource_id,
+    'Web \uc11c\ubc84 02',
+  );
+});
+
+Then(
+  '허용 문자를 쓰라는 안내가 보이고 추가 버튼이 잠긴다',
+  async ({ page }) => {
+    const csp = new CspSourcePage(page);
+    await expect(page.getByTestId('csp-connection-name-error')).toContainText(
+      'lowercase letters, digits and hyphens',
+      { timeout: 10_000 },
+    );
+    expect(await csp.isConnectionConfirmEnabled()).toBe(false);
+  },
+);
+
 When(
-  '두 번째 VM 의 이름을 첫 번째 VM 의 이름과 대소문자만 다르게 고치면',
+  '두 번째 VM 의 이름을 첫 번째 VM 의 이름과 같게 고치면',
   async ({ page }) => {
     await new CspSourcePage(page).setConnectionName(
       AZURE_VMS[1].resource_id,
-      shownNames[0].toUpperCase(),
+      shownNames[0],
     );
   },
 );
