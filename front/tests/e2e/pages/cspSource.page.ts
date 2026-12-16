@@ -372,6 +372,39 @@ export class CspSourcePage {
     }
   }
 
+  // ── 긴 텍스트 — 말줄임과 툴팁(EllipsisText) ───────────────────────────
+
+  /**
+   * 말줄임 판정은 결과로 한다: 글자가 칸보다 길고(scrollWidth > clientWidth) 스타일이
+   * ellipsis 이며, 요소 폭이 최대 폭을 넘지 않는다. 반환값은 요소 폭(px).
+   */
+  async expectEllipsis(testid: string, maxPx: number): Promise<number> {
+    const el = this.page.getByTestId(testid);
+    await expect(el).toBeVisible({ timeout: 30_000 });
+    const m = await el.evaluate(e => ({
+      scroll: e.scrollWidth,
+      client: e.clientWidth,
+      overflow: getComputedStyle(e).textOverflow,
+      width: e.getBoundingClientRect().width,
+    }));
+    expect(m.overflow).toBe('ellipsis');
+    expect(m.scroll).toBeGreaterThan(m.client);
+    expect(m.width).toBeLessThanOrEqual(maxPx + 1);
+    return m.width;
+  }
+
+  /** 실제 마우스로 올려 지금 보이는 툴팁의 글자를 본다(DESIGN-MIRINAE §1.12). */
+  async expectTooltipOnHover(testid: string, text: string): Promise<void> {
+    await this.page.mouse.move(0, 0);
+    await this.page.getByTestId(testid).hover();
+    await expect(
+      this.page.locator(
+        '.p-tooltip.ellipsis-text-tooltip[aria-hidden="false"]',
+      ),
+    ).toContainText(text, { timeout: 10_000 });
+    await this.page.mouse.move(0, 0);
+  }
+
   /** 이미 연결로 등록된 자원은 Registered 로 보이고 체크박스가 잠겨 있다. */
   async expectRegistered(resourceId: string): Promise<void> {
     await humanClick(this.page.getByTestId('csp-connection-discover'));

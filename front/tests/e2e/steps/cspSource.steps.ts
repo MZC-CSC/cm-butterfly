@@ -228,7 +228,7 @@ Then('수정 요청에 크리덴셜 전체가 실린다', async () => {
 // The connection name the add dialog filled in for the picked VM. It is what gets saved, so
 // later steps find the connection by it.
 let pickedConnName = '';
-const DEFAULT_NAME = /^vm-[a-z0-9-]+-[0-9a-f]{10}$/;
+const DEFAULT_NAME = /^.+-[0-9a-f]{6}$/;
 
 function escapeRe(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -301,7 +301,7 @@ When('추가하면', async ({ page }) => {
   await new CspSourcePage(page).addPickedResources();
 });
 
-// 커넥션 이름은 연결 추가 창이 채운 이름 그대로다(`vm-<VM 이름>-<해시 10자>`).
+// 커넥션 이름은 연결 추가 창이 채운 이름 그대로다(`<VM 이름>-<해시 6자>`).
 Then('고른 VM 이 커넥션 목록에 보인다', async ({ page }) => {
   await expect(page.getByTestId('source-connection-list-table')).toContainText(
     pickedConnName,
@@ -433,23 +433,19 @@ Then('VM 연결의 수정 창에는 SSH 입력 칸이 있다', async ({ page }) 
 // The ids differ only after the first 50 characters, which is where the old name was cut.
 const AZURE_PREFIX =
   '/subscriptions/00000000-0000-0000-0000-000000000e2e/resourceGroups/E2E-NAME-TEST/providers/Microsoft.Compute/virtualMachines/';
-// Display names as a CSP can give them, with the readable part the console must make of
-// each: kept as is; lowercased, symbols and Korean turned into hyphens and cut at 30
-// characters; a Korean-only name replaced by the id's last segment (the VM name on Azure);
-// and nothing readable at all, which leaves only the hash.
+// Names as a CSP can give them, with the readable part the console must make of each: a
+// plain name; a name with Korean, spaces and symbols kept as is and cut at 30 characters;
+// no name, so the id's last segment (the VM name on Azure); and no name with an id ending
+// in '/', so the default falls back to the resource type.
 const AZURE_VMS = [
   { vm: 'e2e-web-01', name: 'e2e-web-01', readable: 'e2e-web-01' },
   {
     vm: 'e2e-web-02',
-    name: 'Web Server #02 (Prod) \u2014 \uc6b4\uc601 \uc6f9 with long name',
-    readable: 'web-server-02-prod-with-long-n',
+    name: 'Web Server #02 (Prod) — 운영 웹 with long name',
+    readable: 'Web Server #02 (Prod) — 운영 웹 w',
   },
-  {
-    vm: 'tb52h7nf0hai4b8t6gnj',
-    name: '\uc6f9\uc11c\ubc84',
-    readable: 'tb52h7nf0hai4b8t6gnj',
-  },
-  { vm: '\uac00\uc0c1\uba38\uc2e0', name: '', readable: '' },
+  { vm: 'tb52h7nf0hai4b8t6gnj', name: '', readable: 'tb52h7nf0hai4b8t6gnj' },
+  { vm: 'e2e-no-name/', name: '', readable: '' },
 ].map(({ vm, name, readable }) => ({
   resource_type: 'vm',
   resource_id: `${AZURE_PREFIX}${vm}`,
@@ -503,7 +499,7 @@ When(
 );
 
 Then(
-  '고른 VM 마다 이름 칸에 "vm-<VM 이름>-<해시 10자>" 기본 이름이 채워지고 서로 다르다',
+  '고른 VM 마다 이름 칸에 "<VM 이름>-<해시 6자>" 기본 이름이 채워지고 서로 다르다',
   async ({ page }) => {
     expect(mockedSgId).not.toBe('');
     const csp = new CspSourcePage(page);
@@ -512,11 +508,9 @@ Then(
       const hash = createHash('sha256')
         .update(`${mockedSgId}/${vm.resource_id}`)
         .digest('hex')
-        .slice(0, 10);
+        .slice(0, 6);
       const name = await csp.connectionNameFor(vm.resource_id);
-      expect(name).toBe(
-        vm.readable ? `vm-${vm.readable}-${hash}` : `vm-${hash}`,
-      );
+      expect(name).toBe(`${vm.readable || vm.resource_type}-${hash}`);
       shownNames.push(name);
     }
     expect(new Set(shownNames.map(n => n.toLowerCase())).size).toBe(
@@ -528,20 +522,16 @@ Then(
 );
 
 // The default rule is checked name by name in the step above; these two name the cases.
-Then(
-  '대문자·공백·기호가 든 VM 이름은 소문자와 하이픈으로 바뀌고 30자로 잘린다',
-  async () => {
-    expect(shownNames[1]).toMatch(
-      /^vm-web-server-02-prod-with-long-n-[0-9a-f]{10}$/,
-    );
-  },
-);
+Then('한글·공백·기호가 든 VM 이름은 그대로 쓰이고 30자로 잘린다', async () => {
+  expect(shownNames[1].startsWith(AZURE_VMS[1].readable)).toBe(true);
+  expect(AZURE_VMS[1].readable.length).toBeLessThanOrEqual(30);
+});
 
 Then(
-  '한글로만 된 VM 이름은 자원 ID 끝 조각으로, 그것도 한글이면 해시만으로 이름이 채워진다',
+  '이름이 없는 VM 은 자원 ID 끝 조각으로, 그것도 없으면 유형과 해시로 이름이 채워진다',
   async () => {
-    expect(shownNames[2]).toMatch(/^vm-tb52h7nf0hai4b8t6gnj-[0-9a-f]{10}$/);
-    expect(shownNames[3]).toMatch(/^vm-[0-9a-f]{10}$/);
+    expect(shownNames[2]).toMatch(/^tb52h7nf0hai4b8t6gnj-[0-9a-f]{6}$/);
+    expect(shownNames[3]).toMatch(/^vm-[0-9a-f]{6}$/);
   },
 );
 
@@ -673,3 +663,60 @@ Then(
     expect(names).toContain(freeTextName);
   },
 );
+
+// ── 긴 이름 표시 — 말줄임과 툴팁 ────────────────────────────────────────
+
+const LONG_NAME =
+  'vm-very-long-connection-name-for-ellipsis-check-' +
+  '웹 서버 #01 (운영) — 이름이 길면 말줄임으로 보이고 마우스를 올리면 전체가 보인다';
+const LONG_ID = 'e2e-long-name-connection';
+
+When(
+  '그 서비스의 연결 목록에 80자 넘는 이름의 연결이 있으면',
+  async ({ page }) => {
+    expect(LONG_NAME.length).toBeGreaterThan(80);
+    // The real list answers; one connection with a long name is added to what it returns.
+    await page.route(
+      '**/api/cm-honeybee/list-connection-info',
+      async (route: any) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        const info = body?.responseData ?? {};
+        info.connection_info = [
+          ...(info.connection_info ?? []),
+          {
+            id: LONG_ID,
+            name: LONG_NAME,
+            description: LONG_NAME,
+            resource_type: 'vm',
+            resource_id: 'i-e2e-long-name',
+            ip_address: '',
+            ssh_port: '',
+          },
+        ];
+        body.responseData = info;
+        await route.fulfill({ response: res, json: body });
+      },
+    );
+    await new SourceServicesPage(page).selectGroup(groupName);
+    await page.getByRole('tab', { name: /Connections/i }).click();
+  },
+);
+
+Then(
+  '그 이름 칸은 말줄임으로 잘려 보이고 칸 폭이 늘어나지 않는다',
+  async ({ page }) => {
+    // 18rem = 288px (EllipsisText max-width in the connection list).
+    await new CspSourcePage(page).expectEllipsis(
+      `source-connection-name-${LONG_ID}`,
+      288,
+    );
+  },
+);
+
+Then('이름에 마우스를 올리면 툴팁에 전체 이름이 보인다', async ({ page }) => {
+  await new CspSourcePage(page).expectTooltipOnHover(
+    `source-connection-name-${LONG_ID}`,
+    LONG_NAME,
+  );
+});
