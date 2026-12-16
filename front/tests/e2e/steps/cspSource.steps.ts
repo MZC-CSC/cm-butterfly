@@ -631,6 +631,7 @@ Then('만든 CSP 소스 서비스 두 개를 지운다', async ({ page }) => {
 // Typed names are free text, like on-premise connection names.
 const FREE_TEXT_NAME = '시험용 VM #1 (e2e) / 웹·서버';
 let freeTextName = '';
+let listedAfterAdd: Promise<any> | null = null;
 
 When(
   '시험용 VM 의 이름을 한글·공백·기호가 든 이름으로 고쳐 추가하면',
@@ -639,6 +640,11 @@ When(
     const csp = new CspSourcePage(page);
     await csp.setConnectionName(testVm(), freeTextName);
     await expect(page.getByTestId('csp-connection-name-error')).toHaveCount(0);
+    // Adding makes the list read the connections again; that response carries the stored names.
+    listedAfterAdd = page.waitForResponse(
+      r => /list-connection-info/i.test(r.url()),
+      { timeout: 60_000 },
+    );
     await csp.addPickedResources();
   },
 );
@@ -646,21 +652,18 @@ When(
 Then(
   '그 이름이 커넥션 목록과 cm-honeybee 응답에 그대로 있다',
   async ({ page }) => {
-    // The list is read again after adding; its response carries the stored names.
-    const listed = page.waitForResponse(
-      r => /list-connection-info/i.test(r.url()),
-      { timeout: 30_000 },
-    );
-    await new SourceServicesPage(page).selectGroup(groupName);
-    await page.getByRole('tab', { name: /Connections/i }).click();
-    await expect(
-      page.getByTestId('source-connection-list-table'),
-    ).toContainText(freeTextName, { timeout: 30_000 });
-    const body = await (await listed).json().catch(() => ({}));
+    expect(
+      listedAfterAdd,
+      '추가 뒤 목록 응답을 기다리지 않았다',
+    ).not.toBeNull();
+    const body = await (await listedAfterAdd!).json().catch(() => ({}));
     const names: string[] = (body?.responseData?.connection_info ?? []).map(
       (c: { name?: string }) => c.name ?? '',
     );
     expect(names).toContain(freeTextName);
+    await expect(
+      page.getByTestId('source-connection-list-table'),
+    ).toContainText(freeTextName, { timeout: 30_000 });
   },
 );
 
