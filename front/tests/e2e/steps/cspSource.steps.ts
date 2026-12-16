@@ -433,12 +433,30 @@ Then('VM 연결의 수정 창에는 SSH 입력 칸이 있다', async ({ page }) 
 // The ids differ only after the first 50 characters, which is where the old name was cut.
 const AZURE_PREFIX =
   '/subscriptions/00000000-0000-0000-0000-000000000e2e/resourceGroups/E2E-NAME-TEST/providers/Microsoft.Compute/virtualMachines/';
-const AZURE_VMS = ['e2e-web-01', 'e2e-web-02', 'e2e-db-01'].map(name => ({
+// One short name, one longer than the 30 characters kept, and one with no name (the
+// readable part then comes from the end of the id, the VM name for Azure).
+const AZURE_VMS = [
+  { vm: 'e2e-web-01', name: 'e2e-web-01' },
+  { vm: 'e2e-web-02', name: 'e2e-web-02-with-a-rather-long-display-name' },
+  { vm: 'tb52h7nf0hai4b8t6gnj', name: '' },
+].map(({ vm, name }) => ({
   resource_type: 'vm',
-  resource_id: `${AZURE_PREFIX}${name}`,
+  resource_id: `${AZURE_PREFIX}${vm}`,
   name,
   extra: { zone: '1' },
 }));
+
+// The readable part as the console makes it: the name (or the id's last segment) with only
+// letters, digits and hyphens, cut at 30 characters.
+function readablePart(name: string, resourceId: string): string {
+  const safe = (t: string) =>
+    t
+      .replace(/[^A-Za-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+  const part = safe(name) || safe(resourceId.split('/').pop() ?? '');
+  return part.slice(0, 30).replace(/-$/, '');
+}
 
 let mockedSgId = '';
 let createdNames: string[] = [];
@@ -496,7 +514,7 @@ Then(
         .digest('hex')
         .slice(0, 10);
       const name = await csp.connectionNameFor(vm.resource_id);
-      expect(name).toBe(`vm-${vm.name}-${hash}`);
+      expect(name).toBe(`vm-${readablePart(vm.name, vm.resource_id)}-${hash}`);
       shownNames.push(name);
     }
     expect(new Set(shownNames.map(n => n.toLowerCase())).size).toBe(
