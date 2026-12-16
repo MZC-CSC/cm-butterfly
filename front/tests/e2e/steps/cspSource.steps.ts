@@ -545,24 +545,21 @@ Then(
   },
 );
 
-When('두 번째 VM 의 이름에 대문자·한글·공백을 넣으면', async ({ page }) => {
+When('두 번째 VM 의 이름을 공백만 남게 지우면', async ({ page }) => {
   await new CspSourcePage(page).setConnectionName(
     AZURE_VMS[1].resource_id,
-    'Web \uc11c\ubc84 02',
+    '   ',
   );
 });
 
-Then(
-  '허용 문자를 쓰라는 안내가 보이고 추가 버튼이 잠긴다',
-  async ({ page }) => {
-    const csp = new CspSourcePage(page);
-    await expect(page.getByTestId('csp-connection-name-error')).toContainText(
-      'lowercase letters, digits and hyphens',
-      { timeout: 10_000 },
-    );
-    expect(await csp.isConnectionConfirmEnabled()).toBe(false);
-  },
-);
+Then('이름이 비었다는 안내가 보이고 추가 버튼이 잠긴다', async ({ page }) => {
+  const csp = new CspSourcePage(page);
+  await expect(page.getByTestId('csp-connection-name-error')).toContainText(
+    'needs a name',
+    { timeout: 10_000 },
+  );
+  expect(await csp.isConnectionConfirmEnabled()).toBe(false);
+});
 
 When(
   '두 번째 VM 의 이름을 첫 번째 VM 의 이름과 같게 고치면',
@@ -584,10 +581,10 @@ Then('이름이 겹친다는 안내가 보이고 추가 버튼이 잠긴다', as
 });
 
 When(
-  '두 번째 VM 의 이름을 {string} 으로 고쳐 추가하면',
+  '두 번째 VM 의 이름을 앞뒤에 공백을 붙인 {string} 으로 고쳐 추가하면',
   async ({ page }, name: string) => {
     const csp = new CspSourcePage(page);
-    await csp.setConnectionName(AZURE_VMS[1].resource_id, name);
+    await csp.setConnectionName(AZURE_VMS[1].resource_id, `  ${name}  `);
     await expect(page.getByTestId('csp-connection-name-error')).toHaveCount(0);
     shownNames[1] = name;
     await csp.addPickedResources();
@@ -595,7 +592,7 @@ When(
 );
 
 Then(
-  '등록 요청 {int}건이 칸에 보인 이름 그대로 나가고 두 번째는 {string} 이다',
+  '등록 요청 {int}건이 칸에 보인 이름 그대로 나가고 두 번째는 앞뒤 공백만 지운 {string} 이다',
   async ({ page: _page }, count: number, second: string) => {
     expect(createdNames).toHaveLength(count);
     expect(createdNames).toEqual(shownNames);
@@ -640,3 +637,39 @@ Then('만든 CSP 소스 서비스 두 개를 지운다', async ({ page }) => {
     await sources.deleteSelectedGroup();
   }
 });
+
+// Typed names are free text, like on-premise connection names.
+const FREE_TEXT_NAME = '시험용 VM #1 (e2e) / 웹·서버';
+let freeTextName = '';
+
+When(
+  '시험용 VM 의 이름을 한글·공백·기호가 든 이름으로 고쳐 추가하면',
+  async ({ page }) => {
+    freeTextName = `${FREE_TEXT_NAME} ${groupName}`;
+    const csp = new CspSourcePage(page);
+    await csp.setConnectionName(testVm(), freeTextName);
+    await expect(page.getByTestId('csp-connection-name-error')).toHaveCount(0);
+    await csp.addPickedResources();
+  },
+);
+
+Then(
+  '그 이름이 커넥션 목록과 cm-honeybee 응답에 그대로 있다',
+  async ({ page }) => {
+    // The list is read again after adding; its response carries the stored names.
+    const listed = page.waitForResponse(
+      r => /list-connection-info/i.test(r.url()),
+      { timeout: 30_000 },
+    );
+    await new SourceServicesPage(page).selectGroup(groupName);
+    await page.getByRole('tab', { name: /Connections/i }).click();
+    await expect(
+      page.getByTestId('source-connection-list-table'),
+    ).toContainText(freeTextName, { timeout: 30_000 });
+    const body = await (await listed).json().catch(() => ({}));
+    const names: string[] = (body?.responseData?.connection_info ?? []).map(
+      (c: { name?: string }) => c.name ?? '',
+    );
+    expect(names).toContain(freeTextName);
+  },
+);
