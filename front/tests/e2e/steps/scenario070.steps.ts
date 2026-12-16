@@ -221,6 +221,8 @@ When(
     await humanClick(page.getByRole('tab', { name: /Connections/i }));
     await csp.openCspConnectionModal();
     await csp.discoverAndPick(vmId);
+    // The dialog fills in the connection name; that name is what is saved.
+    const connName = await csp.connectionNameFor(vmId);
     await humanClick(page.getByTestId('csp-connection-with-ssh'));
     await humanFill(
       page.locator('input[data-testid="csp-connection-ssh-user"]'),
@@ -233,7 +235,7 @@ When(
     await csp.addPickedResources();
     await expect(
       page.getByTestId('source-connection-list-table'),
-    ).toContainText(`vm-${vmId}`, { timeout: 60_000 });
+    ).toContainText(connName, { timeout: 60_000 });
     remember(`cloud-node:${track}`, vmId);
   },
 );
