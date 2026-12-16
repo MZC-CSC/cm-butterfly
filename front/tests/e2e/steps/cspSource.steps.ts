@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { createBdd } from 'playwright-bdd';
 import { expect } from '@playwright/test';
 import { test } from '../support/fixtures';
@@ -224,16 +225,34 @@ Then('수정 요청에 크리덴셜 전체가 실린다', async () => {
   expect(editBody.region_name).toBeTruthy();
 });
 
-let pickedVm = '';
+// The connection name the add dialog filled in for the picked VM. It is what gets saved, so
+// later steps find the connection by it.
+let pickedConnName = '';
+const DEFAULT_NAME = /^vm-[A-Za-z0-9-]+-[0-9a-f]{10}$/;
+
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function connRe(): RegExp {
+  expect(pickedConnName, '연결 이름을 아직 읽지 않았다').not.toBe('');
+  return new RegExp(escapeRe(pickedConnName));
+}
+
+async function pickTestVmInGroup(page: any, group: string): Promise<string> {
+  await new SourceServicesPage(page).selectGroup(group);
+  const csp = new CspSourcePage(page);
+  await page.getByRole('tab', { name: /Connections/i }).click();
+  await csp.openCspConnectionModal();
+  await csp.discoverAndPick(testVm());
+  const name = await csp.connectionNameFor(testVm());
+  expect(name).toMatch(DEFAULT_NAME);
+  return name;
+}
 
 When(
   '그 서비스의 연결 추가에서 계정의 VM 을 탐색해 시험용 VM 을 고른다',
   async ({ page }) => {
-    await new SourceServicesPage(page).selectGroup(groupName);
-    const csp = new CspSourcePage(page);
-    await page.getByRole('tab', { name: /Connections/i }).click();
-    await csp.openCspConnectionModal();
-    pickedVm = await csp.discoverAndPick(testVm());
+    pickedConnName = await pickTestVmInGroup(page, groupName);
   },
 );
 
@@ -251,7 +270,7 @@ Then(
   '그 연결을 고르고 Add·Edit 로 설명을 바꾸면 목록에 반영된다',
   async ({ page }) => {
     await new CspSourcePage(page).editConnectionDescription(
-      new RegExp(`vm-${testVm()}`),
+      connRe(),
       `edited by e2e ${groupName}`,
     );
   },
@@ -261,11 +280,8 @@ Then(
 When(
   '그 서비스의 연결 추가에서 시험용 VM 을 SSH 정보와 함께 고른다',
   async ({ page }) => {
-    await new SourceServicesPage(page).selectGroup(groupName);
+    pickedConnName = await pickTestVmInGroup(page, groupName);
     const csp = new CspSourcePage(page);
-    await page.getByRole('tab', { name: /Connections/i }).click();
-    await csp.openCspConnectionModal();
-    pickedVm = await csp.discoverAndPick(testVm());
     const key = process.env.TEST_SOURCE_PRIVATE_KEY ?? '';
     expect(key, 'TEST_SOURCE_PRIVATE_KEY 가 없다').toContain('PRIVATE KEY');
     await csp.enableSshForPicked('ubuntu', key);
@@ -275,9 +291,7 @@ When(
 Then(
   '그 연결을 수정 창에서 그대로 저장하면 사용자·개인키는 비어 열리고 요청에서 빠진다',
   async ({ page }) => {
-    const sent = await new CspSourcePage(page).saveVmEditUntouched(
-      new RegExp(`vm-${testVm()}`),
-    );
+    const sent = await new CspSourcePage(page).saveVmEditUntouched(connRe());
     expect(sent).not.toHaveProperty('user');
     expect(sent).not.toHaveProperty('private_key');
   },
@@ -287,10 +301,10 @@ When('추가하면', async ({ page }) => {
   await new CspSourcePage(page).addPickedResources();
 });
 
-// 커넥션 이름은 `vm-<자원ID>-<그룹ID 앞 8자리>` 다. 그룹 ID 는 화면이 정하므로 자원 ID 로 본다.
+// 커넥션 이름은 연결 추가 창이 채운 이름 그대로다(`vm-<VM 이름>-<해시 10자>`).
 Then('고른 VM 이 커넥션 목록에 보인다', async ({ page }) => {
   await expect(page.getByTestId('source-connection-list-table')).toContainText(
-    `vm-${pickedVm}`,
+    pickedConnName,
     { timeout: 30_000 },
   );
 });
@@ -329,7 +343,7 @@ Then(
 
 Then('그 연결의 Collect Infra 도 열려 있다', async ({ page }) => {
   const csp = new CspSourcePage(page);
-  await csp.openConnectionInfraCollect(new RegExp(`vm-${testVm()}`));
+  await csp.openConnectionInfraCollect(connRe());
   await csp.expectCollectOpen('collect-infra-trigger');
 });
 
@@ -411,7 +425,161 @@ Then('그 버킷은 커넥션 목록에 없다', async ({ page }) => {
 });
 
 Then('VM 연결의 수정 창에는 SSH 입력 칸이 있다', async ({ page }) => {
-  await new CspSourcePage(page).expectVmEditOffersSsh(
-    new RegExp(`vm-${testVm()}`),
+  await new CspSourcePage(page).expectVmEditOffersSsh(connRe());
+});
+
+// ── 연결 이름 — Azure 처럼 앞부분이 같은 자원 ID, 같은 자원을 두 그룹에 ─────────────
+
+// The ids differ only after the first 50 characters, which is where the old name was cut.
+const AZURE_PREFIX =
+  '/subscriptions/00000000-0000-0000-0000-000000000e2e/resourceGroups/E2E-NAME-TEST/providers/Microsoft.Compute/virtualMachines/';
+const AZURE_VMS = ['e2e-web-01', 'e2e-web-02', 'e2e-db-01'].map(name => ({
+  resource_type: 'vm',
+  resource_id: `${AZURE_PREFIX}${name}`,
+  name,
+  extra: { zone: '1' },
+}));
+
+let mockedSgId = '';
+let createdNames: string[] = [];
+let shownNames: string[] = [];
+
+When(
+  '그 서비스의 연결 추가에서 ID 앞부분이 같은 Azure VM 3대가 탐색되어 모두 고르면',
+  async ({ page }) => {
+    // Discover answers with the Azure-like list; adding is answered here too, so nothing is
+    // saved in cm-honeybee (the account behind this group has no such VMs).
+    await page.route(
+      '**/api/cm-honeybee/discover-source-group-resources',
+      async (route: any) => {
+        mockedSgId = route.request().postDataJSON()?.pathParams?.sgId ?? '';
+        await route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: { code: 200, message: 'success' },
+            responseData: { items: AZURE_VMS },
+          }),
+        });
+      },
+    );
+    createdNames = [];
+    await page.route(
+      '**/api/cm-honeybee/create-connection-info',
+      async (route: any) => {
+        createdNames.push(route.request().postDataJSON()?.request?.name ?? '');
+        await route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: { code: 200, message: 'success' },
+            responseData: {},
+          }),
+        });
+      },
+    );
+    await new SourceServicesPage(page).selectGroup(groupName);
+    const csp = new CspSourcePage(page);
+    await page.getByRole('tab', { name: /Connections/i }).click();
+    await csp.openCspConnectionModal();
+    await csp.discoverAndPickAll(AZURE_VMS.map(v => v.resource_id));
+  },
+);
+
+Then(
+  '고른 VM 마다 이름 칸에 "vm-<VM 이름>-<해시 10자>" 기본 이름이 채워지고 서로 다르다',
+  async ({ page }) => {
+    expect(mockedSgId).not.toBe('');
+    const csp = new CspSourcePage(page);
+    shownNames = [];
+    for (const vm of AZURE_VMS) {
+      const hash = createHash('sha256')
+        .update(`${mockedSgId}/${vm.resource_id}`)
+        .digest('hex')
+        .slice(0, 10);
+      const name = await csp.connectionNameFor(vm.resource_id);
+      expect(name).toBe(`vm-${vm.name}-${hash}`);
+      shownNames.push(name);
+    }
+    expect(new Set(shownNames.map(n => n.toLowerCase())).size).toBe(
+      AZURE_VMS.length,
+    );
+    expect(await csp.nameError()).toBe('');
+    expect(await csp.isConnectionConfirmEnabled()).toBe(true);
+  },
+);
+
+When(
+  '두 번째 VM 의 이름을 첫 번째 VM 의 이름과 대소문자만 다르게 고치면',
+  async ({ page }) => {
+    await new CspSourcePage(page).setConnectionName(
+      AZURE_VMS[1].resource_id,
+      shownNames[0].toUpperCase(),
+    );
+  },
+);
+
+Then('이름이 겹친다는 안내가 보이고 추가 버튼이 잠긴다', async ({ page }) => {
+  const csp = new CspSourcePage(page);
+  await expect(page.getByTestId('csp-connection-name-error')).toContainText(
+    'unique',
+    { timeout: 10_000 },
   );
+  expect(await csp.isConnectionConfirmEnabled()).toBe(false);
+});
+
+When(
+  '두 번째 VM 의 이름을 {string} 으로 고쳐 추가하면',
+  async ({ page }, name: string) => {
+    const csp = new CspSourcePage(page);
+    await csp.setConnectionName(AZURE_VMS[1].resource_id, name);
+    await expect(page.getByTestId('csp-connection-name-error')).toHaveCount(0);
+    shownNames[1] = name;
+    await csp.addPickedResources();
+  },
+);
+
+Then(
+  '등록 요청 {int}건이 칸에 보인 이름 그대로 나가고 두 번째는 {string} 이다',
+  async ({ page: _page }, count: number, second: string) => {
+    expect(createdNames).toHaveLength(count);
+    expect(createdNames).toEqual(shownNames);
+    expect(createdNames[1]).toBe(second);
+  },
+);
+
+let secondGroupName = '';
+let secondConnName = '';
+
+When(
+  '같은 계정으로 두 번째 클라우드 소스 서비스를 등록하고 그 연결 추가에서 시험용 VM 을 추가하면',
+  async ({ page }) => {
+    secondGroupName = uniqueName('e2e-csp-second');
+    await new SourceServicesPage(page).gotoCloud();
+    const csp = new CspSourcePage(page);
+    await csp.openCspRegistration();
+    await csp.selectProvider(cspAccess().provider);
+    await csp.fill(secondGroupName, cspAccess());
+    await csp.register();
+    await csp.expectGroupShownAsCloud(secondGroupName, cspAccess());
+    secondConnName = await pickTestVmInGroup(page, secondGroupName);
+    await csp.addPickedResources();
+  },
+);
+
+Then(
+  '두 번째 서비스의 커넥션 목록에도 시험용 VM 이 다른 이름으로 보인다',
+  async ({ page }) => {
+    expect(secondConnName.toLowerCase()).not.toBe(pickedConnName.toLowerCase());
+    await expect(
+      page.getByTestId('source-connection-list-table'),
+    ).toContainText(secondConnName, { timeout: 30_000 });
+  },
+);
+
+Then('만든 CSP 소스 서비스 두 개를 지운다', async ({ page }) => {
+  const sources = new SourceServicesPage(page);
+  for (const name of [secondGroupName, groupName]) {
+    await sources.gotoCloud();
+    await sources.selectGroup(name);
+    await sources.deleteSelectedGroup();
+  }
 });

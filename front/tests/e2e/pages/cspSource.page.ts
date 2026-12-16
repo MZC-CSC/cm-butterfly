@@ -324,6 +324,54 @@ export class CspSourcePage {
     return resourceId;
   }
 
+  // ── 연결 이름 — 고른 자원마다 기본 이름이 채워지고 고칠 수 있다 ──────────
+
+  private nameInput(resourceId: string): Locator {
+    // PTextInput 은 testid 를 래퍼와 input 양쪽에 붙인다(DESIGN-MIRINAE §1.3).
+    return this.page.locator(
+      `input[data-testid="csp-connection-name-${resourceId}"]`,
+    );
+  }
+
+  /** 고른 자원의 이름 칸 값. 이 값이 그대로 연결 이름으로 등록된다. */
+  async connectionNameFor(resourceId: string): Promise<string> {
+    const input = this.nameInput(resourceId);
+    await expect(input).toHaveCount(1, { timeout: 10_000 });
+    return input.inputValue();
+  }
+
+  async setConnectionName(resourceId: string, name: string): Promise<void> {
+    await humanFill(this.nameInput(resourceId), name);
+  }
+
+  async nameError(): Promise<string> {
+    const error = this.page.getByTestId('csp-connection-name-error');
+    return (await error.count()) ? (await error.innerText()).trim() : '';
+  }
+
+  /** 미리내 버튼의 비활성은 클래스뿐이다(DESIGN-MIRINAE §1.6). */
+  async isConnectionConfirmEnabled(): Promise<boolean> {
+    const cls =
+      (await this.page
+        .locator('button', {
+          has: this.page.getByTestId('csp-connection-confirm'),
+        })
+        .getAttribute('class')) ?? '';
+    return !cls.split(/\s+/).includes('disabled');
+  }
+
+  /** 탐색 결과에 보이는 자원을 모두 고른다(목록을 시험이 정해 둔 경우에만 쓴다). */
+  async discoverAndPickAll(resourceIds: string[]): Promise<void> {
+    await humanClick(this.page.getByTestId('csp-connection-discover'));
+    await expect(this.resourceList).toBeVisible({ timeout: 120_000 });
+    for (const id of resourceIds) {
+      await humanClick(this.page.getByTestId(`csp-connection-pick-${id}`));
+      await expect(
+        this.resourceList.getByTestId(`csp-connection-resource-${id}`),
+      ).toHaveAttribute('data-selected', 'true');
+    }
+  }
+
   /** 이미 연결로 등록된 자원은 Registered 로 보이고 체크박스가 잠겨 있다. */
   async expectRegistered(resourceId: string): Promise<void> {
     await humanClick(this.page.getByTestId('csp-connection-discover'));
