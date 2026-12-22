@@ -39,11 +39,23 @@ export class TablePagination {
     const { current, total } = await this.status();
     if (current >= total) return false;
     // the right arrow of text-pagination (the last button)
-    await humanClick(this.nav.locator('button').last());
-    await expect
-      .poll(async () => (await this.status()).current, { timeout: 10_000 })
-      .toBe(current + 1);
-    return true;
+    // Judged by the page number, not by the click: right after a model is saved something can sit
+    // over the pager for a while and the click times out with nothing wrong in the list (7-CSP run
+    // 2026-12-15, alibaba). Press again a few times; fail only if the page never moves.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await humanClick(this.nav.locator('button').last()).catch(e =>
+        console.log(
+          `[pagination] next page press ${attempt} did not go through: ${String(e).split('\n')[0]}`,
+        ),
+      );
+      const moved = await expect
+        .poll(async () => (await this.status()).current, { timeout: 10_000 })
+        .toBe(current + 1)
+        .then(() => true)
+        .catch(() => false);
+      if (moved) return true;
+    }
+    throw new Error(`목록이 ${current} 쪽에서 다음 쪽으로 넘어가지 않았다`);
   }
 
   /**

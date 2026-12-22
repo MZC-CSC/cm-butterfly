@@ -8,6 +8,7 @@ import { ModelsPage } from '../pages/models.page';
 import { cspAccess, testBucket } from '../support/cspAccess';
 import { uniqueName } from '../support/naming';
 import { resolveParam } from '../support/scenarioParams';
+import { remember } from '../support/handoff';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -232,9 +233,12 @@ When('목표 모델에서 버킷을 만들면', async ({ page }) => {
   const os = new ObjectStoragePage(page);
   await os.open();
   run.bucketsBefore = await os.migratedBucketIds();
+  // A bucket made here can be the source of the next hop (a chain of clouds). Each hop puts its
+  // prefix in front of the name it was given, so a chain needs a short prefix per hop to stay
+  // within the 63 characters a bucket name allows (E2E_OS_NAME_SEED).
   const status = await os.migrateFromTargetModel(
     run.targetModel,
-    uniqueName('cmig').replace(/-/g, ''),
+    process.env.E2E_OS_NAME_SEED || uniqueName('cmig').replace(/-/g, ''),
   );
   expect(status).toBe('Success');
 });
@@ -244,6 +248,7 @@ Then('새 버킷이 이행된 버킷 목록에 보이고 비어 있다', async (
   const after = await os.migratedBucketIds();
   run.created = after.filter(id => !run.bucketsBefore.includes(id));
   expect(run.created.length).toBeGreaterThan(0);
+  remember('os:created', JSON.stringify(run.created));
   for (const id of run.created) await os.expectBucketEmpty(id);
 });
 

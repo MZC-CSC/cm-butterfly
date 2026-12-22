@@ -1,5 +1,5 @@
 import { createBdd } from 'playwright-bdd';
-import { APIRequestContext } from '@playwright/test';
+import { APIRequestContext, Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
 import { scenarioState } from '../support/world';
 import {
@@ -14,7 +14,7 @@ import {
   workload,
   getUser,
 } from '../fixtures/test-data';
-import { waitLoadTestTerminal } from '../support/apiWait';
+import { getSessionToken, waitLoadTestTerminal } from '../support/apiWait';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -57,13 +57,12 @@ function loadTestPort(): number {
   return Number.isFinite(p) && p > 0 ? p : 5555;
 }
 
-async function loginToken(request: APIRequestContext): Promise<string> {
-  const u = getUser('cmiguser');
-  const res = await request.post(`${config.baseURL}/api/auth/login`, {
-    data: { request: { id: u.id, password: u.password } },
-  });
-  const body = await res.json();
-  return body?.responseData?.access_token ?? body?.access_token ?? '';
+// The console keeps one session per user: a second login (even through the API) replaces the
+// stored refresh token, and the browser's own refresh then fails with 403 once its access token
+// expires after an hour - the user is logged out in the middle of a long step (2026-12-16, an IBM
+// connection add of 55 minutes). So the token is the browser's own session, never a new login.
+async function loginToken(page: Page): Promise<string> {
+  return getSessionToken(page);
 }
 
 /**
@@ -157,22 +156,25 @@ async function openLoadTestPort(
  * The console has no screen for editing security group rules, so this step alone is done via API (a test precondition).
  * The node's public IP is also obtained here for later steps (external access check, load target) to use.
  */
-Given('생성된 워크로드의 부하테스트 포트를 개방한다', async ({ request }) => {
-  const token = await loginToken(request);
-  const { nodeId, ip } = await fetchNodePublicIp(request, token);
-  scenarioState.nodeId = nodeId;
-  scenarioState.nodePublicIp = ip;
+Given(
+  '생성된 워크로드의 부하테스트 포트를 개방한다',
+  async ({ page, request }) => {
+    const token = await loginToken(page);
+    const { nodeId, ip } = await fetchNodePublicIp(request, token);
+    scenarioState.nodeId = nodeId;
+    scenarioState.nodePublicIp = ip;
 
-  expect(
-    ip,
-    '노드 공인 IP를 확인하지 못했다 — 인프라 생성이 끝나지 않았을 수 있다',
-  ).toBeTruthy();
+    expect(
+      ip,
+      '노드 공인 IP를 확인하지 못했다 — 인프라 생성이 끝나지 않았을 수 있다',
+    ).toBeTruthy();
 
-  await openLoadTestPort(request, token, testNamespace.id, loadTestPort());
-  // cm-ant checks its metric agent on 5555 before it starts and fails the run if that port is
-  // closed. Scenarios that add 5555 in the model already have it; this one does not, so open it here.
-  await openLoadTestPort(request, token, testNamespace.id, LOAD_AGENT_PORT);
-});
+    await openLoadTestPort(request, token, testNamespace.id, loadTestPort());
+    // cm-ant checks its metric agent on 5555 before it starts and fails the run if that port is
+    // closed. Scenarios that add 5555 in the model already have it; this one does not, so open it here.
+    await openLoadTestPort(request, token, testNamespace.id, LOAD_AGENT_PORT);
+  },
+);
 
 /** Run a command on the target node and return *stdout only* (the response also carries the command text, so don't match on that) */
 async function nodeStdout(
@@ -216,60 +218,63 @@ const E2E_NGINX_CONF = '/etc/nginx/conf.d/e2e-loadtest.conf';
  * Install + listener config go out as a single cb-tumblebug remote command (PostCmdInfra). The server block returns a
  * fixed 200 for any path, so the load test does not depend on a document root being populated.
  */
-Given('부하테스트 대상 웹서버를 준비한다', async ({ request, $testInfo }) => {
-  test.setTimeout(60 * 60_000); // inherit generous scenario budget (was test.setTimeout(15 * 60_000);, capped the whole test)
-  const token = await loginToken(request);
-  const port = loadTestPort();
+Given(
+  '부하테스트 대상 웹서버를 준비한다',
+  async ({ page, request, $testInfo }) => {
+    test.setTimeout(60 * 60_000); // inherit generous scenario budget (was test.setTimeout(15 * 60_000);, capped the whole test)
+    const token = await loginToken(page);
+    const port = loadTestPort();
 
-  // Record whether nginx was already up before we touched it (migration likely brought it up on :80).
-  const preState = await nodeStdout(request, token, [
-    'systemctl is-active nginx || true',
-  ]);
-  scenarioState.nginxFromMigration = /^\s*active\s*$/m.test(preState);
+    // Record whether nginx was already up before we touched it (migration likely brought it up on :80).
+    const preState = await nodeStdout(request, token, [
+      'systemctl is-active nginx || true',
+    ]);
+    scenarioState.nginxFromMigration = /^\s*active\s*$/m.test(preState);
 
-  // Install nginx and drop a dedicated server block that listens on the load-test port and returns 200 for any path.
-  // (Single-quoted heredoc → the config is written literally; no shell/`$` expansion, so no escaping traps.)
-  const nginxConf = [
-    `server {`,
-    `    listen ${port};`,
-    `    location / { return 200 'cm-butterfly-e2e-loadtest'; }`,
-    `}`,
-  ].join('\n');
+    // Install nginx and drop a dedicated server block that listens on the load-test port and returns 200 for any path.
+    // (Single-quoted heredoc → the config is written literally; no shell/`$` expansion, so no escaping traps.)
+    const nginxConf = [
+      `server {`,
+      `    listen ${port};`,
+      `    location / { return 200 'cm-butterfly-e2e-loadtest'; }`,
+      `}`,
+    ].join('\n');
 
-  await nodeStdout(request, token, [
-    'sudo apt-get update -y',
-    'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nginx',
-    `sudo tee ${E2E_NGINX_CONF} > /dev/null <<'NGINXCONF'\n${nginxConf}\nNGINXCONF`,
-    'sudo nginx -t',
-    'sudo systemctl enable --now nginx',
-    'sudo systemctl restart nginx',
-  ]);
+    await nodeStdout(request, token, [
+      'sudo apt-get update -y',
+      'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nginx',
+      `sudo tee ${E2E_NGINX_CONF} > /dev/null <<'NGINXCONF'\n${nginxConf}\nNGINXCONF`,
+      'sudo nginx -t',
+      'sudo systemctl enable --now nginx',
+      'sudo systemctl restart nginx',
+    ]);
 
-  // Verify locally on the node that the port answers (avoids blaming the security group for an nginx problem).
-  const active = await nodeStdout(request, token, [
-    'systemctl is-active nginx || true',
-  ]);
-  const localCode = await nodeStdout(request, token, [
-    `curl -s -o /dev/null -w '%{http_code}' http://localhost:${port}/ || true`,
-  ]);
-  const localOk = /2\d\d|3\d\d/.test(localCode);
+    // Verify locally on the node that the port answers (avoids blaming the security group for an nginx problem).
+    const active = await nodeStdout(request, token, [
+      'systemctl is-active nginx || true',
+    ]);
+    const localCode = await nodeStdout(request, token, [
+      `curl -s -o /dev/null -w '%{http_code}' http://localhost:${port}/ || true`,
+    ]);
+    const localOk = /2\d\d|3\d\d/.test(localCode);
 
-  await $testInfo.attach('부하테스트-대상-웹서버', {
-    body:
-      `# 부하테스트 대상 웹서버 (타깃 인프라)\n\n` +
-      `- 대상 포트: **${port}**\n` +
-      `- nginx 이미 실행 중이었나(마이그레이션 설치 추정): **${scenarioState.nginxFromMigration ? '예' : '아니오'}**\n` +
-      `- systemctl is-active nginx → \`${active.trim() || '없음'}\`\n` +
-      `- http://localhost:${port}/ → \`${localCode.trim() || '없음'}\`\n` +
-      `- nginx 출처: 테스트가 타깃 인프라에 직접 설치(부하테스트 전용, 테스트 후 정리)\n`,
-    contentType: 'text/markdown',
-  });
+    await $testInfo.attach('부하테스트-대상-웹서버', {
+      body:
+        `# 부하테스트 대상 웹서버 (타깃 인프라)\n\n` +
+        `- 대상 포트: **${port}**\n` +
+        `- nginx 이미 실행 중이었나(마이그레이션 설치 추정): **${scenarioState.nginxFromMigration ? '예' : '아니오'}**\n` +
+        `- systemctl is-active nginx → \`${active.trim() || '없음'}\`\n` +
+        `- http://localhost:${port}/ → \`${localCode.trim() || '없음'}\`\n` +
+        `- nginx 출처: 테스트가 타깃 인프라에 직접 설치(부하테스트 전용, 테스트 후 정리)\n`,
+      contentType: 'text/markdown',
+    });
 
-  expect(
-    /^\s*active\s*$/m.test(active) && localOk,
-    `부하테스트 대상 nginx를 포트 ${port}로 띄우지 못했다: is-active=${active.trim() || '응답 없음'}, http=${localCode.trim() || '응답 없음'}`,
-  ).toBeTruthy();
-});
+    expect(
+      /^\s*active\s*$/m.test(active) && localOk,
+      `부하테스트 대상 nginx를 포트 ${port}로 띄우지 못했다: is-active=${active.trim() || '응답 없음'}, http=${localCode.trim() || '응답 없음'}`,
+    ).toBeTruthy();
+  },
+);
 
 /**
  * "Then nginx is accessible from outside" — check access to the node's public IP on the load-test port.
@@ -305,10 +310,10 @@ Then('nginx가 외부에서 접근 가능하다', async ({ request }) => {
  * Note: the security-group rule opened above is *not* removed here — the firewall API only adds rules, and the SG is
  * destroyed with the infra at final cleanup. If you keep the infra, the opened port stays open until the infra is deleted.
  */
-Given('부하테스트 대상 웹서버를 정리한다', async ({ request }) => {
+Given('부하테스트 대상 웹서버를 정리한다', async ({ page, request }) => {
   test.setTimeout(60 * 60_000); // inherit generous scenario budget (was test.setTimeout(5 * 60_000);, capped the whole test)
   try {
-    const token = await loginToken(request);
+    const token = await loginToken(page);
     await nodeStdout(request, token, [
       `sudo rm -f ${E2E_NGINX_CONF}`,
       'sudo systemctl stop nginx || true',
@@ -376,7 +381,7 @@ export async function confirmLoadTestResult(
   const wl = new WorkloadPage(page);
 
   const timing = loadTiming ?? startLoadTestTiming();
-  const token = await loginToken(request);
+  const token = await loginToken(page);
 
   // run the cm-ant execution-status watch and the screen check in parallel.
   const watching = watchLoadTest(request, token, timing).catch(() => {});

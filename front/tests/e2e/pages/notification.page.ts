@@ -182,8 +182,13 @@ export class NotificationPage {
     //   the corner over and over for a message that had not been sent. Worse, it did that even
     //   when no badge was showing at all, so the recording had the box being searched for a notice
     //   that was never announced. (2026-08-14, from watching the take)
+    // ★ isVisible() does not wait - its timeout is ignored and it answers at once. Waiting has to be
+    //   waitFor(); with isVisible the whole "wait up to N minutes" was a single glance (2026-12-21).
     if (
-      !(await count.isVisible({ timeout: waitForArrival }).catch(() => false))
+      !(await count.waitFor({ state: 'visible', timeout: waitForArrival }).then(
+        () => true,
+        () => false,
+      ))
     ) {
       return false;
     }
@@ -193,7 +198,12 @@ export class NotificationPage {
     // gain by closing and looking again.
     const row = this.items.filter({ hasText: keyword }).first();
     const left = Math.max(5_000, deadline - Date.now());
-    if (await row.isVisible({ timeout: left }).catch(() => false)) {
+    if (
+      await row.waitFor({ state: 'visible', timeout: left }).then(
+        () => true,
+        () => false,
+      )
+    ) {
       const id = await row.getAttribute('data-notification-id');
 
       await humanClick(row.getByRole('button').first());

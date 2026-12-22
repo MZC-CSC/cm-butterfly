@@ -1,5 +1,6 @@
 import { createBdd } from 'playwright-bdd';
-import { APIRequestContext } from '@playwright/test';
+import { APIRequestContext, Page } from '@playwright/test';
+import { getSessionToken } from '../support/apiWait';
 import { test, expect } from '../support/fixtures';
 import { config, testNamespace, getUser } from '../fixtures/test-data';
 import { scenarioState } from '../support/world';
@@ -28,13 +29,12 @@ const { Then } = createBdd(test);
  *   came out" is this test's deliverable.
  */
 
-async function loginToken(request: APIRequestContext): Promise<string> {
-  const u = getUser('cmiguser');
-  const res = await request.post(`${config.baseURL}/api/auth/login`, {
-    data: { request: { id: u.id, password: u.password } },
-  });
-  const body = await res.json();
-  return body?.responseData?.access_token ?? body?.access_token ?? '';
+// The console keeps one session per user: a second login (even through the API) replaces the
+// stored refresh token, and the browser's own refresh then fails with 403 once its access token
+// expires after an hour - the user is logged out in the middle of a long step (2026-12-16, an IBM
+// connection add of 55 minutes). So the token is the browser's own session, never a new login.
+async function loginToken(page: Page): Promise<string> {
+  return getSessionToken(page);
 }
 
 interface SwStatus {
@@ -133,9 +133,9 @@ const TERMINAL =
  */
 Then(
   '소프트웨어 마이그레이션 결과가 조회된다',
-  async ({ request, $testInfo }) => {
+  async ({ page, request, $testInfo }) => {
     test.setTimeout(60 * 60_000);
-    const token = await loginToken(request);
+    const token = await loginToken(page);
     const infraId = scenarioState.infraId ?? scenarioState.infraName;
 
     // 0) The node id created this time — needed to distinguish from records left by earlier executions (the infra name is always the same).

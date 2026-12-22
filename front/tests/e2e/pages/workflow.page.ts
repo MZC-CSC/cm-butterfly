@@ -1,5 +1,6 @@
 import { Page, expect, Locator } from '@playwright/test';
 import { TablePagination } from '../support/pagination';
+import { snap } from '../support/screenshot';
 import { workflowData } from '../fixtures/test-data';
 import { humanClick, humanFill } from '../support/humanize';
 import { spotlight, spotlightText } from '../support/spotlight';
@@ -208,6 +209,13 @@ export class WorkflowPage {
     await expect(this.page.getByTestId('workflow-run-graph')).toBeVisible({
       timeout: 15_000,
     });
+    // With many workflows the list fills the screen and the run status opens below it. A check that the
+    // viewer exists passes either way, but a viewer cannot see it: bring it on screen
+    // (2026-12-21 re-take - fourteen workflows hid every run status below the fold).
+    await this.page
+      .getByTestId('workflow-run-viewer')
+      .scrollIntoViewIfNeeded()
+      .catch(() => {});
   }
 
   /**
@@ -1373,6 +1381,77 @@ export class WorkflowPage {
    *
    * @param taskName the task in the run graph that did the installing
    */
+  /**
+   * The software a run installed, read off the screen the way a person checks it.
+   *
+   * Opens the task's result, waits until the screen stops showing "Auto-refreshing" (the list keeps
+   * refreshing while any item is ready/installing) and reads the Status column of every page. Nothing
+   * here asks the backend - the API is for finding out why when this disagrees with it.
+   * waitMs 0 only checks that the result screen opens and shows its list (a pre-check of the screens).
+   */
+  async readInstalledSoftwareOnScreen(
+    taskName: string,
+    waitMs: number,
+  ): Promise<{
+    total: number;
+    finished: number;
+    failed: string[];
+    pending: number;
+  }> {
+    await this.pickTask(taskName, false);
+    const button = this.page.getByTestId('workflow-run-result-sw-btn');
+    await expect(button, '설치 결과 버튼이 없다').toBeVisible({
+      timeout: 30_000,
+    });
+    await spotlight(this.page, button);
+    await humanClick(button);
+    const overlay = this.page.getByTestId('sw-migration-overlay');
+    await expect(overlay).toBeVisible({ timeout: 30_000 });
+    const table = this.page.getByTestId('sw-migration-table');
+    await expect(table).toBeVisible({ timeout: 30_000 });
+    if (waitMs > 0) {
+      await expect(
+        this.page.getByTestId('sw-migration-auto-refresh'),
+        '설치가 화면에서 끝나지 않았다 (Auto-refreshing 이 사라지지 않음)',
+      ).toBeHidden({ timeout: waitMs });
+    }
+    await this.page.waitForTimeout(1_200);
+    await snap(this.page, `설치결과-${taskName}`);
+    const pages = new TablePagination(this.page, table);
+    const out = { total: 0, finished: 0, failed: [] as string[], pending: 0 };
+    for (let guard = 0; guard < 20; guard++) {
+      await this.scrollThroughParams(table);
+      const rows = table.locator('tbody tr');
+      const n = await rows.count();
+      for (let i = 0; i < n; i++) {
+        const cells = rows.nth(i).locator('td');
+        const text = (
+          (await rows
+            .nth(i)
+            .innerText()
+            .catch(() => '')) || ''
+        ).toLowerCase();
+        const name = (
+          (await cells
+            .nth(1)
+            .innerText()
+            .catch(() => '')) || ''
+        ).trim();
+        out.total++;
+        if (/\bfailed\b/.test(text)) out.failed.push(name);
+        else if (/\bfinished\b/.test(text)) out.finished++;
+        else out.pending++;
+      }
+      if (!(await pages.next())) break;
+    }
+    const back = overlay.locator('.page-top button').first();
+    if (await back.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await humanClick(back);
+      await expect(overlay).toBeHidden({ timeout: 15_000 });
+    }
+    return out;
+  }
+
   async showInstalledSoftware(taskName: string): Promise<number> {
     await this.pickTask(taskName, false);
 

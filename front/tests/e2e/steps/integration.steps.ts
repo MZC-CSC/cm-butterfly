@@ -18,6 +18,7 @@ import {
   descriptions,
 } from '../fixtures/test-data';
 import { uniqueName } from '../support/naming';
+import { snap } from '../support/screenshot';
 import { spotlight } from '../support/spotlight';
 import { getSessionToken } from '../support/apiWait';
 import { scenarioState } from '../support/world';
@@ -479,11 +480,56 @@ async function openLoadTestPorts(
     .split(',')
     .map(x => x.trim().split('='))
     .find(([n]) => n === source)?.[1];
+  // A model recommended from a cloud source (track b) names its node groups after the addresses
+  // of the cloud VMs it was collected from, not after the on-premise servers. There the server is
+  // followed one hop: its node in track a's infra (named after the on-premise address) gives the
+  // private address the cloud VM has, and that names the group.
+  let groupIp = ip;
+  let chainVmName = '';
+  let chainIds: string[] = [];
+  const chainInfra = modelName.startsWith('infra-b')
+    ? recall('infra:a')
+    : undefined;
+  if (ip && chainInfra) {
+    const infra: any = await call('cm-beetle/GetInfra', {
+      pathParams: { nsId: testNamespace.id, infraId: chainInfra },
+    });
+    const nodes: any[] = (infra?.data ?? infra ?? {}).node ?? [];
+    const from = nodes.find(n =>
+      String(n.id ?? '').includes(`ip-${ip.replace(/\./g, '-')}`),
+    );
+    expect(
+      from?.privateIP,
+      `${chainInfra} 에서 ${source}(${ip}) 에서 온 노드의 사설 IP 를 찾지 못했다`,
+    ).toBeTruthy();
+    groupIp = String(from.privateIP);
+    chainVmName = String(from.cspResourceName ?? '');
+    // Alibaba's host name is "iZ" + the instance id without its "i-" (ng-izmj74…), so the id's
+    // tail is a name the group can carry too.
+    const rid = String(from.cspResourceId ?? '').toLowerCase();
+    chainIds = [
+      chainVmName.toLowerCase(),
+      rid.replace(/[^a-z0-9]/g, ''),
+      rid.split(/[-/]/).pop() ?? '',
+    ].filter(x => x.length >= 8);
+    console.log(
+      `[ports] ${source} → ${chainInfra} 의 ${from.id} (${groupIp}, ${chainVmName})`,
+    );
+  }
+  // The group is named after the collected host name: ip-10-0-1-106 on AWS, the VM name
+  // (tbh221…) on clouds whose host name is the VM name (NCP, GCP …).
   const ng =
-    (ip &&
+    (groupIp &&
       groups.find(g =>
-        String(g.name ?? '').includes(`ip-${ip.replace(/\./g, '-')}`),
+        String(g.name ?? '').includes(`ip-${groupIp!.replace(/\./g, '-')}-`),
       )) ||
+    groups.find(g =>
+      chainIds.some(id =>
+        String(g.name ?? '')
+          .toLowerCase()
+          .includes(id),
+      ),
+    ) ||
     (groups.length === 1 ? groups[0] : undefined);
   expect(
     ng,
@@ -1334,8 +1380,11 @@ Given(
       await wf.revealWholeRunGraph().catch(() => {});
     }
 
+    // An install of 71 items on NCP took over 40 minutes (2026-12-16, GCP -> NCP), past the 40-minute
+    // budget the login step gives every scenario. Give the install its own two hours.
+    test.setTimeout(150 * 60_000);
     const token = await getSessionToken(page);
-    const deadline = Date.now() + 60 * 60_000;
+    const deadline = Date.now() + 120 * 60_000;
     let last = '';
     let round = 0;
     while (Date.now() < deadline) {
@@ -1815,8 +1864,11 @@ Given('알림함을 비운다', async ({ page }) => {
 Given('실행 화면에서 완료 알림이 올 때까지 기다린다', async ({ page }) => {
   const count = page.getByTestId('notification-count');
   const arrived = await count
-    .isVisible({ timeout: 10 * 60_000 })
-    .catch(() => false);
+    .waitFor({ state: 'visible', timeout: 10 * 60_000 })
+    .then(
+      () => true,
+      () => false,
+    );
   console.log(
     arrived ? '[알림] 도착 — 화면에 배지가 떴다' : '[알림] 오지 않았다',
   );
@@ -2184,6 +2236,18 @@ function cspList(key: string): string[] {
   return JSON.parse(recall(key) || '[]');
 }
 
+/** Whether a target model of that name is in cm-damselfly already (read, not clicked). */
+async function targetModelExists(page: Page, name: string): Promise<boolean> {
+  const token = await getSessionToken(page);
+  const res = await page.request.post('/api/cm-damselfly/GetModels', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { queryParams: { modelStage: 'target' } },
+  });
+  const list = ((await res.json().catch(() => ({})))?.responseData ??
+    []) as any[];
+  return list.some(m => m?.userModelName === name);
+}
+
 When(
   '계획 모델로 대상 CSP 마다 인프라 마이그레이션을 시작한다',
   async ({ page }) => {
@@ -2194,26 +2258,56 @@ When(
         scenarioState.planningModelName = plan;
         const base = `infra-${csp}`;
         await recommendAndSaveTarget(page, csp, region, base);
-        await openLoadTestPorts(page, base, 'sw-wordpress');
         const withPorts = `${base}-5555`;
-        await new JsonEditorPage(page).saveAsCustom(
-          uniqueName(withPorts),
-          descriptions.targetModel5555 +
-            specLabel(scenarioState.lastRecommendedSpec),
-        );
-
         const seed = trackSeed(CSP_SEED[csp] ?? csp.slice(0, 2));
         const name = `${workflowData.createNamePrefix}-${seed}`;
-        const models = new ModelsPage(page);
-        const wf = new WorkflowPage(page);
-        await models.openWorkflowEditorFromTarget(uniqueName(withPorts));
-        await wf.expectDesignerOpen();
-        await wf.fillWorkflowName(name, descriptions.infraWorkflow5555);
-        await wf.selectTaskInDesigner(workflowData.infraMigrationTask);
-        await wf.setTaskParam('query', 'nameSeed', seed);
-        await wf.saveWorkflow();
-        await waitForDagRegistered(page, name);
-        await wf.runHere();
+        // A click in this stretch timed out now and then on a headed take (alibaba 12-15, ibm 12-16)
+        // and never in isolation. The screen is put back (editor closed) and the stretch is tried
+        // once more; the custom model is saved only if the first try did not get that far. Where it
+        // failed is logged with a screenshot so the next one can be pinned down (2026-12-16).
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await openLoadTestPorts(page, base, 'sw-wordpress');
+            await snap(page, `${csp}-5555`);
+            if (!(await targetModelExists(page, uniqueName(withPorts))))
+              await new JsonEditorPage(page).saveAsCustom(
+                uniqueName(withPorts),
+                descriptions.targetModel5555 +
+                  specLabel(scenarioState.lastRecommendedSpec),
+              );
+            else await new JsonEditorPage(page).close().catch(() => {});
+            const models = new ModelsPage(page);
+            const wf = new WorkflowPage(page);
+            await models.openWorkflowEditorFromTarget(uniqueName(withPorts));
+            await wf.expectDesignerOpen();
+            await wf.fillWorkflowName(name, descriptions.infraWorkflow5555);
+            await wf.selectTaskInDesigner(workflowData.infraMigrationTask);
+            await wf.setTaskParam('query', 'nameSeed', seed);
+            await wf.saveWorkflow();
+            await waitForDagRegistered(page, name);
+            await wf.runHere();
+            await page.waitForTimeout(1_500);
+            await snap(page, `${csp}-인프라-실행`);
+            break;
+          } catch (e) {
+            const where =
+              String((e as Error)?.stack ?? '')
+                .split('\n')
+                .find(l => /\/(pages|steps|support)\//.test(l))
+                ?.trim() ?? '';
+            console.log(
+              `[csp] ${csp} 시도 ${attempt} 실패 — ${String((e as Error)?.message ?? e).split('\n')[0]} @ ${where}`,
+            );
+            await page
+              .screenshot({
+                path: test.info().outputPath(`csp-${csp}-try${attempt}.png`),
+              })
+              .catch(() => {});
+            if (attempt >= 2) throw e;
+            await new JsonEditorPage(page).close().catch(() => {});
+            await page.keyboard.press('Escape').catch(() => {});
+          }
+        }
         remember(`seed:${csp}`, seed);
         remember(`workflow:${csp}`, name);
         started.push(csp);
@@ -2235,64 +2329,100 @@ When(
 );
 
 Then('대상 CSP 마다 인프라가 만들어지기를 기다린다', async ({ page }) => {
+  // On screen, as a person does it (2026-12-21 review - the backend used to be polled here):
+  // the workflow's completion notice arrives in the bell, it is read and confirmed, then the infra's
+  // row in Infra Workloads is read - its name is the infra id, its status must say every node runs.
   const ok: string[] = [];
+  const notifications = new NotificationPage(page);
+  const wl = new WorkloadPage(page);
   for (const csp of cspList('csps:started')) {
     const seed = recall(`seed:${csp}`) as string;
+    const wfName = recall(`workflow:${csp}`) as string;
     try {
-      const infraId = await waitForInfraCreated(page, seed);
-      const token = await getSessionToken(page);
-      const infra = await page.request
-        .post(`${config.baseURL}/api/cm-beetle/GetInfra`, {
-          headers: { Authorization: `Bearer ${token}` },
-          data: { pathParams: { nsId: testNamespace.id, infraId } },
-        })
-        .then(r => r.json())
-        .then(b => b?.responseData?.data ?? b?.responseData ?? {})
-        .catch(() => ({}));
-      let status = String(infra.status ?? '');
-      // Some CSPs bring the last node up a few minutes after the others. Judge once every node had
-      // its chance, not at the first partial answer.
+      const noticed = await notifications.readAndClearFor(wfName, 40 * 60_000);
+      console.log(
+        `[csp] ${csp} 완료 알림 ${noticed ? '확인' : '없음'} — ${wfName}`,
+      );
+      await wl.gotoMci();
+      await wl.expectMciListLoaded();
+      // Inside the Infra Workloads table only: the notification list also carries the workflow name
+      // (migrate-<seed>), and a hidden row there was taken first (2026-12-21, gcp and nhn).
+      const row = page
+        .getByTestId('mci-list-table')
+        .locator('tbody tr', { hasText: seed })
+        .first();
+      let text = '';
       const until = Date.now() + 15 * 60_000;
-      while (/^Partial|Creating|Preparing/.test(status) && Date.now() < until) {
+      for (;;) {
+        // A slow CSP (gcp, nhn) can still be provisioning when an earlier notice is read: its row
+        // appears minutes later, so refresh the list and look again rather than give up after a minute
+        // (2026-12-22, both infras came up at Running 5/5 two to five minutes after the check).
+        // isVisible() does not wait: waitFor does
+        if (
+          !(await row.waitFor({ state: 'visible', timeout: 60_000 }).then(
+            () => true,
+            () => false,
+          ))
+        ) {
+          if (Date.now() > until) {
+            await expect(
+              row,
+              `${csp} 인프라(${seed})가 목록에 없다`,
+            ).toBeVisible({ timeout: 5_000 });
+          }
+          console.log(
+            `[csp] ${csp} 인프라가 아직 목록에 없다 — 잠시 후 다시 본다`,
+          );
+          await page.waitForTimeout(30_000);
+          await page.reload();
+          await wl.expectMciListLoaded();
+          continue;
+        }
+        text = ((await row.innerText().catch(() => '')) || '').replace(
+          /\s+/g,
+          ' ',
+        );
+        const m = text.match(/Running:(\d+) \(R:(\d+)\/(\d+)\)/);
+        if ((m && m[2] === m[3]) || Date.now() > until) break;
+        // Some CSPs bring the last node up a few minutes after the others: look again later
         console.log(
-          `[csp] ${csp} ${infraId} = ${status}, waiting for the rest`,
+          `[csp] ${csp} 화면 상태: ${text.slice(0, 120)} — 잠시 후 다시 본다`,
         );
         await page.waitForTimeout(30_000);
-        const tk = await getSessionToken(page);
-        status = await page.request
-          .post(`${config.baseURL}/api/cm-beetle/GetInfra`, {
-            headers: { Authorization: `Bearer ${tk}` },
-            data: { pathParams: { nsId: testNamespace.id, infraId } },
-          })
-          .then(r => r.json())
-          .then(b =>
-            String(
-              (b?.responseData?.data ?? b?.responseData ?? {}).status ?? status,
-            ),
-          )
-          .catch(() => status);
+        await page.reload();
+        await wl.expectMciListLoaded();
       }
+      const infraId = (text.match(new RegExp(`${seed}-[a-z0-9]+`)) ?? [
+        `${seed}-infra101`,
+      ])[0];
       remember(`infra:${csp}`, infraId);
-      if (/^Running/.test(status) && !/Failed|Terminated/.test(status)) {
+      await snap(page, `${csp}-인프라-목록`);
+      if (/Running:(\d+) \(R:(\d+)\/\2\)/.test(text)) {
         ok.push(csp);
-        console.log(`[csp] ${csp} 인프라 ${infraId} = ${status}`);
+        console.log(
+          `[csp] ${csp} 인프라 ${infraId} 화면: ${text.match(/Running:\S+ \(R:\S+\)/)?.[0]}`,
+        );
       } else {
-        remember(`fail:${csp}`, `infra: ${status}`);
+        remember(`fail:${csp}`, `infra: ${text.slice(0, 120)}`);
         expect
-          .soft(false, `${csp} 인프라가 정상이 아니다: ${status}`)
+          .soft(
+            false,
+            `${csp} 인프라가 화면에서 정상으로 보이지 않는다: ${text.slice(0, 120)}`,
+          )
           .toBe(true);
       }
     } catch (e) {
       const msg = String((e as Error)?.message ?? e).split('\n')[0];
       remember(`fail:${csp}`, `infra: ${msg}`);
-      expect.soft(false, `${csp} 인프라를 확인하지 못했다: ${msg}`).toBe(true);
+      expect
+        .soft(false, `${csp} 인프라를 화면에서 확인하지 못했다: ${msg}`)
+        .toBe(true);
     }
   }
   remember('csps:infra-ok', JSON.stringify(ok));
   // The chain segments start from cloud A's infra.
   const a = process.env.CSP_A || 'aws';
   if (ok.includes(a)) remember('infra:a', recall(`infra:${a}`) as string);
-  const wl = new WorkloadPage(page);
   await wl.gotoMci();
   await wl.expectMciListLoaded();
   console.log(
@@ -2316,9 +2446,12 @@ When(
         await wf.fillWorkflowName(name, descriptions.softwareWorkflow);
         await wf.selectTaskInDesigner(workflowData.softwareMigrationTask);
         await wf.setTaskParam('query', 'infraId', infraName);
+        await snap(page, `${csp}-sw-워크플로우`);
         await wf.saveWorkflow();
         await waitForDagRegistered(page, name);
         await wf.runHere();
+        await page.waitForTimeout(1_500);
+        await snap(page, `${csp}-sw-실행`);
         remember(`sw-workflow:${csp}`, name);
         started.push(csp);
         console.log(`[csp] ${csp} 소프트웨어 마이그레이션 시작 — ${name}`);
@@ -2348,37 +2481,61 @@ When(
  * failed item is a result to report, not a reason to stop. The last CSP's run is left on screen.
  */
 Then('CSP 마다 소프트웨어 설치가 끝나면 결과를 남긴다', async ({ page }) => {
-  const token = await getSessionToken(page);
-  const summary: string[] = [];
-  for (const csp of cspList('csps:sw-started')) {
-    const infraName = recall(`infra:${csp}`) as string;
-    const deadline = Date.now() + 60 * 60_000;
-    let rows: any[] = [];
-    while (Date.now() < deadline) {
-      rows = await readSoftwareStatuses(page, token, undefined, infraName);
-      if (
-        rows.length &&
-        rows.every(r => r.status === 'finished' || r.status === 'failed')
-      )
-        break;
-      await page.waitForTimeout(20_000);
+  // The way a person follows it (2026-12-21 review): open the software workflow's Run Status and
+  // scroll it into view, watch it; once run_software_migration has finished, open "view install
+  // result" and look at the list - in progress or done. Go round the CSPs again every few minutes
+  // (or when a completion notice arrives) until every list has stopped refreshing. The recording then
+  // holds both the screens in progress and the final ones. Nothing here asks the backend.
+  // E2E_SW_WAIT=0 goes round once (a pre-check that the screens open).
+  const once = process.env.E2E_SW_WAIT === '0';
+  const wf = new WorkflowPage(page);
+  const notifications = new NotificationPage(page);
+  const done = new Map<string, string>();
+  const csps = cspList('csps:sw-started');
+  const deadline = Date.now() + 90 * 60_000;
+  for (let round = 1; ; round++) {
+    for (const csp of csps) {
+      if (done.has(csp)) continue;
+      const name = recall(`sw-workflow:${csp}`) as string;
+      if (!name) {
+        done.set(csp, `${csp}: 워크플로우 없음`);
+        continue;
+      }
+      await wf.gotoWorkflows();
+      await wf.openRunViewer(name, true);
+      await page.waitForTimeout(2_500);
+      await snap(page, `${csp}-sw-실행상태-${round}`);
+      const task = wf.runNode('run_software_migration');
+      const state =
+        (await task.getAttribute('data-state').catch(() => '')) ?? '';
+      console.log(
+        `[csp] ${round}회차 ${csp} run_software_migration = ${state || '?'}`,
+      );
+      if (!/success|failed/i.test(state)) continue;
+      const r = await wf.readInstalledSoftwareOnScreen(
+        'run_software_migration',
+        0,
+      );
+      const line = `${csp}: ${r.finished}/${r.total} 완료, 실패 ${r.failed.length}건${r.failed.length ? ' — ' + r.failed.join(', ') : ''}${r.pending ? `, 진행 중 ${r.pending}건` : ''}`;
+      console.log(`[csp] ${round}회차 화면 설치 결과 ${line}`);
+      if (r.total > 0 && r.pending === 0) done.set(csp, line);
+      await page.waitForTimeout(1_500);
     }
-    const done = rows.filter(r => r.status === 'finished').length;
-    const failed = rows.filter(r => r.status === 'failed');
-    const line = `${csp}: ${done}/${rows.length} 완료, 실패 ${failed.length}건${failed.length ? ' — ' + failed.map(f => `${f.software_name}: ${String(f.error_message ?? '').slice(0, 80)}`).join(' | ') : ''}`;
-    summary.push(line);
-    console.log(`[csp] 설치 ${line}`);
-    expect.soft(rows.length, `${csp} 설치 기록이 없다`).toBeGreaterThan(0);
+    if (once || done.size === csps.length || Date.now() > deadline) break;
+    // Wait for the next thing worth looking at: a completion notice, or a few minutes
+    const noticed = await notifications
+      .readAndClearFor('', 3 * 60_000)
+      .catch(() => false);
+    if (!noticed) await page.waitForTimeout(1_000);
   }
+  const summary = csps.map(c => done.get(c) ?? `${c}: 화면에서 끝나지 않음`);
+  for (const l of summary) console.log(`[csp] 최종 ${l}`);
   remember('csps:sw-summary', JSON.stringify(summary));
-  const last = cspList('csps:sw-started').slice(-1)[0];
-  if (last) {
-    const wf = new WorkflowPage(page);
-    await wf.gotoWorkflows();
-    await wf
-      .selectWorkflow(recall(`sw-workflow:${last}`) as string)
-      .catch(() => {});
-  }
+  if (!once)
+    for (const c of csps)
+      expect
+        .soft(done.has(c), `${c} 설치 결과가 화면에서 끝나지 않았다`)
+        .toBe(true);
 });
 
 When(
@@ -2429,6 +2586,12 @@ Then('대상 CSP 마다 만든 인프라를 삭제한다', async ({ page }) => {
             .toBe(true),
         );
   }
+  // End on the list with every one of them gone - a viewer has to see the deletion finish, not the
+  // moment the last row drops out (2026-12-21 review: the film ended on its caption over black).
+  await wl.gotoMci();
+  await wl.expectMciListLoaded();
+  await snap(page, '삭제-완료-빈목록');
+  await page.waitForTimeout(4_000);
 });
 
 /**
@@ -2449,5 +2612,30 @@ Then(
     await wl.openDeleteModal();
     await wl.confirmDelete(infraId, 'normal', 1_500);
     await wl.waitUntilMciGone(infraId);
+  },
+);
+
+/**
+ * Open the Run Status of the infra workflow made for one CSP in the per-CSP segment, so the checks
+ * written for a single track (run ends on screen, every task fine, infra and node detail) can run for
+ * each CSP in turn. M2 starts the seven runs without waiting; this is where a person checks them.
+ */
+Given(
+  '{string} 인프라 워크플로우의 실행 화면을 연다',
+  async ({ page }, csp: string) => {
+    const name = recall(`workflow:${csp}`) as string;
+    // A run that targets fewer CSPs (TEST_TARGET_CSPS) made no workflow for the others: not a failure.
+    test.skip(
+      !cspList('csps:started').includes(csp),
+      `${csp} 는 이번 실행의 대상 CSP 가 아니다`,
+    );
+    expect(
+      name,
+      `${csp} 인프라 워크플로우를 알 수 없다 — 구간M2 가 먼저 실행돼야 한다`,
+    ).toBeTruthy();
+    remember('workflow:last', name);
+    const wf = new WorkflowPage(page);
+    await wf.gotoWorkflows();
+    await wf.openRunViewer(name, true);
   },
 );

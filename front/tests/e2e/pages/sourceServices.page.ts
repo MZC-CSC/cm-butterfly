@@ -978,7 +978,11 @@ export class SourceServicesPage {
 
   /** 수집 결과 창이 열렸다(Collect 가 수집을 마치면 자동으로 연다). */
   async expectCollectViewerOpen(): Promise<void> {
-    await expect(this.refineConvertButton).toBeVisible({ timeout: 120_000 });
+    // Collection runs server by server. On a cloud source each one goes through the agent over SSH,
+    // about two minutes per server on NHN (2026-12-16), so five servers need ten minutes or more.
+    await expect(this.refineConvertButton).toBeVisible({
+      timeout: 20 * 60_000,
+    });
   }
 
   /** 수집된 버킷을 소스 모델 + 계획 모델로 저장(인프라·SW 와 같은 수집 결과 창 흐름). */

@@ -223,6 +223,18 @@ export class CspSourcePage {
     return resourceId;
   }
 
+  /** 이미 읽어 온 목록에서 자원 하나를 더 고른다(여러 VM 을 한 번에 연결로 추가할 때). */
+  async pickDiscovered(resourceId: string): Promise<void> {
+    const target = this.resourceList.getByTestId(
+      `csp-connection-resource-${resourceId}`,
+    );
+    await expect(target).toHaveCount(1, { timeout: 30_000 });
+    await humanClick(
+      this.page.getByTestId(`csp-connection-pick-${resourceId}`),
+    );
+    await expect(target).toHaveAttribute('data-selected', 'true');
+  }
+
   /** 이미 연결로 등록된 자원은 Registered 로 보이고 체크박스가 잠겨 있다. */
   async expectRegistered(resourceId: string): Promise<void> {
     await humanClick(this.page.getByTestId('csp-connection-discover'));

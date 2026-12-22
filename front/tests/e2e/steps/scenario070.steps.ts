@@ -1,5 +1,6 @@
 import { createBdd } from 'playwright-bdd';
-import type { APIRequestContext } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { getSessionToken } from '../support/apiWait';
 import { test, expect } from '../support/fixtures';
 import { scenarioState } from '../support/world';
 import { CspSourcePage } from '../pages/cspSource.page';
@@ -8,6 +9,7 @@ import { SourceServicesPage } from '../pages/sourceServices.page';
 import { cspAccess } from '../support/cspAccess';
 import { recall, remember } from '../support/handoff';
 import { uniqueName } from '../support/naming';
+import { snap } from '../support/screenshot';
 import {
   humanClick,
   humanFill,
@@ -24,13 +26,12 @@ import { resolveParam } from '../support/scenarioParams';
  */
 const { Given, When, Then } = createBdd(test);
 
-async function apiToken(request: APIRequestContext): Promise<string> {
-  const u = getUser('cmiguser');
-  const res = await request.post('/api/auth/login', {
-    data: { request: { id: u.id, password: u.password } },
-  });
-  const body: any = await res.json();
-  return body?.responseData?.access_token ?? body?.access_token ?? '';
+// The console keeps one session per user: a second login (even through the API) replaces the
+// stored refresh token, and the browser's own refresh then fails with 403 once its access token
+// expires after an hour - the user is logged out in the middle of a long step (2026-12-16, an IBM
+// connection add of 55 minutes). So the token is the browser's own session, never a new login.
+async function apiToken(page: Page): Promise<string> {
+  return getSessionToken(page);
 }
 
 /**
@@ -125,7 +126,12 @@ Then(
     const name = uniqueName(base);
     const sources = new SourceServicesPage(page);
     await sources.selectGroup(name);
-    await humanClick(page.getByRole('tab', { name: /Connections/i }));
+    // The detail and the connection list open below the group list, out of view. Scroll down to
+    // each of them so the viewer sees the registered group and its servers, not only the tab clicks.
+    const tab = page.getByRole('tab', { name: /Connections/i });
+    await scrollThroughSlowly(tab);
+    await page.waitForTimeout(1_500);
+    await humanClick(tab);
     const table = page.getByTestId('source-connection-list-table');
     for (const s of (process.env.TEST_SW_SOURCES ?? '').split(',')) {
       const server = s.split('=')[0]?.trim();
@@ -134,6 +140,8 @@ Then(
           timeout: 60_000,
         });
     }
+    await scrollThroughSlowly(table);
+    await page.waitForTimeout(2_500);
   },
 );
 
@@ -164,14 +172,14 @@ Given('클라우드 소스 서비스를 선택한다', async ({ page }) => {
  */
 When(
   '{string} 번 트랙이 만든 인프라의 노드를 SSH 접속 정보와 함께 연결로 추가한다',
-  async ({ page }, track: string) => {
+  async ({ page, $testInfo }, track: string) => {
     const infraId = recall(`infra:${track}`);
     expect(
       infraId,
       `${track} 번 트랙이 만든 인프라를 알 수 없다 — 그 인프라를 만드는 구간이 먼저 실행돼야 한다`,
     ).toBeTruthy();
 
-    const token = await apiToken(page.request);
+    const token = await apiToken(page);
     const headers = { Authorization: `Bearer ${token}` };
     const nsId = testNamespace.id;
     const infraRes = await page.request.post('/api/cm-beetle/GetInfra', {
@@ -184,28 +192,57 @@ When(
     // With several servers migrated, take the one that came from TEST_CHAIN_SOURCE (a name in
     // TEST_SW_SOURCES). cb-tumblebug names a migrated node after the source's private address
     // (ng-ip-172-31-7-0-…), which is how it is told apart. Without it, the first node.
+    // TEST_CHAIN_SOURCE=all takes every node, so the cloud-to-cloud step moves the same set of
+    // servers the on-premise step did.
     const nodes: any[] = infra.node ?? [];
     const chainSource = process.env.TEST_CHAIN_SOURCE;
-    const chainIp = (process.env.TEST_SW_SOURCES ?? '')
-      .split(',')
-      .map(s => s.trim().split('='))
-      .find(([n]) => n === chainSource)?.[1];
-    const node =
-      (chainIp
-        ? nodes.find(n =>
-            String(n.id ?? '').includes(`ip-${chainIp.replace(/\./g, '-')}`),
-          )
-        : nodes[0]) ?? {};
-    if (chainIp)
+    let picked: any[];
+    if (chainSource === 'all') {
+      const expected = (process.env.TEST_SW_SOURCES ?? '')
+        .split(',')
+        .filter(s => s.trim()).length;
       expect(
-        node.id,
-        `${chainSource}(${chainIp}) 에서 온 노드가 ${infraId} 에 없다`,
-      ).toBeTruthy();
-    const vmId: string = node.cspResourceId ?? '';
-    const user: string = node.nodeUserName ?? '';
-    const sshKeyId: string = node.sshKeyId ?? '';
-    expect(vmId, `${infraId} 의 노드에 CSP 자원 ID 가 없다`).not.toBe('');
-    expect(user, `${infraId} 의 노드에 접속 계정이 없다`).not.toBe('');
+        nodes.length,
+        `${infraId} 의 노드 수가 소스 서버 수(${expected})와 다르다`,
+      ).toBe(expected);
+      picked = nodes;
+    } else {
+      const chainIp = (process.env.TEST_SW_SOURCES ?? '')
+        .split(',')
+        .map(s => s.trim().split('='))
+        .find(([n]) => n === chainSource)?.[1];
+      const node =
+        (chainIp
+          ? nodes.find(n =>
+              String(n.id ?? '').includes(`ip-${chainIp.replace(/\./g, '-')}`),
+            )
+          : nodes[0]) ?? {};
+      if (chainIp)
+        expect(
+          node.id,
+          `${chainSource}(${chainIp}) 에서 온 노드가 ${infraId} 에 없다`,
+        ).toBeTruthy();
+      picked = [node];
+    }
+    const vmIds: string[] = picked.map(n => String(n.cspResourceId ?? ''));
+    for (const [i, n] of picked.entries()) {
+      expect(
+        vmIds[i],
+        `${infraId} 의 노드 ${n.id} 에 CSP 자원 ID 가 없다`,
+      ).not.toBe('');
+      expect(
+        n.nodeUserName ?? '',
+        `${infraId} 의 노드 ${n.id} 에 접속 계정이 없다`,
+      ).not.toBe('');
+    }
+    // The add dialog takes one SSH user and key for everything picked at once. A migrated infra
+    // has one key and one user per cloud, so this holds; if it ever does not, say so.
+    const user: string = picked[0].nodeUserName ?? '';
+    const sshKeyId: string = picked[0].sshKeyId ?? '';
+    expect(
+      new Set(picked.map(n => `${n.nodeUserName}|${n.sshKeyId}`)).size,
+      `${infraId} 의 노드들이 접속 계정·키를 함께 쓰지 않는다`,
+    ).toBe(1);
 
     const keyRes = await page.request.post('/api/cb-tumblebug/GetSshKey', {
       headers,
@@ -224,22 +261,154 @@ When(
     await sources.selectGroup(name!);
     const csp = new CspSourcePage(page);
     await humanClick(page.getByRole('tab', { name: /Connections/i }));
-    await csp.openCspConnectionModal();
-    await csp.discoverAndPick(vmId);
-    await humanClick(page.getByTestId('csp-connection-with-ssh'));
-    await humanFill(
-      page.locator('input[data-testid="csp-connection-ssh-user"]'),
-      user,
+    // Resuming a take that was cut off after the connections were made (2026-12-16, IBM: 71 minutes
+    // of agent installs) must not add them again - the picker locks registered VMs. When every VM is
+    // a connection already, the dialog is skipped and the step goes on to what was saved.
+    const listSaved = async (): Promise<Set<string>> => {
+      const gl: any = await page.request
+        .post('/api/cm-honeybee/List-Source-Group', { headers, data: {} })
+        .then(r => r.json())
+        .catch(() => ({}));
+      const id = ((gl?.responseData?.source_group ?? []) as any[]).find(
+        g => g.name === name,
+      )?.id;
+      if (!id) return new Set();
+      const cl: any = await page.request
+        .post('/api/cm-honeybee/List-Connection-Info', {
+          headers,
+          data: { pathParams: { sgId: id } },
+        })
+        .then(r => r.json())
+        .catch(() => ({}));
+      return new Set(
+        ((cl?.responseData?.connection_info ?? []) as any[]).map(c =>
+          String(c.resource_id ?? ''),
+        ),
+      );
+    };
+    const already = await listSaved();
+    const resumed = vmIds.every(id => already.has(id));
+    let closed = true;
+    let modal = page.getByTestId('csp-connection-modal-body');
+    let alert = page
+      .locator('.p-toast-alert .alert-contents.alert', { hasText: /failed/i })
+      .first();
+    if (resumed) {
+      console.log(
+        `[연결 추가] ${vmIds.length}대 모두 이미 연결돼 있다 — 이어서 진행`,
+      );
+    } else {
+      await csp.openCspConnectionModal();
+      await csp.discoverAndPick(vmIds[0]);
+      for (const id of vmIds.slice(1)) await csp.pickDiscovered(id);
+      await humanClick(page.getByTestId('csp-connection-with-ssh'));
+      await humanFill(
+        page.locator('input[data-testid="csp-connection-ssh-user"]'),
+        user,
+      );
+      // A key is pasted, not typed.
+      await page
+        .locator('textarea[data-testid="csp-connection-ssh-private-key"]')
+        .fill(privateKey);
+      // What was saved is read back from cm-honeybee, not assumed from the click. When the console
+      // refuses some of the picked VMs that is a product defect: it is recorded (annotation, handoff,
+      // console line) and the scenario goes on with the connections that were saved, so the rest of
+      // the migration is still tried (user decision 2026-12-15). Example: Azure VM ids share a 50-char
+      // prefix, so every connection gets the same name and cm-honeybee keeps only the first.
+      // Each VM with SSH is added one after another and installs the collector agent, so the dialog
+      // stays busy for a while per VM (about a minute each on GCP, two and a half on Alibaba). Wait for it to finish: it closes
+      // when every one was saved, or stays open with an error alert when some were refused.
+      await humanClick(
+        page.locator('button', {
+          has: page.getByTestId('csp-connection-confirm'),
+        }),
+      );
+      modal = page.getByTestId('csp-connection-modal-body');
+      // Only the dialog's own refusal counts: it raises an error alert titled "failed" listing the
+      // VMs it could not add. Any other alert (a session refresh after an hour, for one) is not it -
+      // reading one of those as a refusal judged a VM refused while it was still being added.
+      alert = page
+        .locator('.p-toast-alert .alert-contents.alert', { hasText: /failed/i })
+        .first();
+      // IBM (au-syd) took about 14 minutes per VM on 2026-12-15: the agent binary is copied over SSH
+      // from Seoul to Sydney. So up to 20 minutes per VM, and the test's own limit grows with it.
+      const addWaitMs = (60 + 1_200 * vmIds.length) * 1_000;
+      $testInfo.setTimeout($testInfo.timeout + addWaitMs);
+      const addStart = Date.now();
+      await expect
+        .poll(
+          async () =>
+            (await modal.isHidden().catch(() => false)) ||
+            (await alert.isVisible().catch(() => false)),
+          { timeout: addWaitMs, intervals: [5_000] },
+        )
+        .toBe(true);
+      console.log(
+        `[연결 추가] ${vmIds.length}대 ${Math.round((Date.now() - addStart) / 1000)}초`,
+      );
+      closed = await modal.isHidden().catch(() => false);
+    }
+    const groups: any = await page.request
+      .post('/api/cm-honeybee/List-Source-Group', { headers, data: {} })
+      .then(r => r.json())
+      .catch(() => ({}));
+    const sgId: string =
+      ((groups?.responseData?.source_group ?? []) as any[]).find(
+        g => g.name === name,
+      )?.id ?? '';
+    expect(sgId, `소스 서비스 ${name} 의 ID 를 읽지 못했다`).not.toBe('');
+    const conns: any = await page.request
+      .post('/api/cm-honeybee/List-Connection-Info', {
+        headers,
+        data: { pathParams: { sgId } },
+      })
+      .then(r => r.json())
+      .catch(() => ({}));
+    const saved = new Set(
+      ((conns?.responseData?.connection_info ?? []) as any[]).map(c =>
+        String(c.resource_id ?? ''),
+      ),
     );
-    // A key is pasted, not typed.
-    await page
-      .locator('textarea[data-testid="csp-connection-ssh-private-key"]')
-      .fill(privateKey);
-    await csp.addPickedResources();
-    await expect(
-      page.getByTestId('source-connection-list-table'),
-    ).toContainText(`vm-${vmId}`, { timeout: 60_000 });
-    remember(`cloud-node:${track}`, vmId);
+    const added = vmIds.filter(id => saved.has(id));
+    const refused = vmIds.filter(id => !saved.has(id));
+    if (!closed) {
+      const msg = (await alert.innerText().catch(() => '')).trim();
+      await page.screenshot({
+        path: $testInfo.outputPath('46-연결추가-일부거절.png'),
+      });
+      console.log(`[결함] 연결 추가 창이 닫히지 않았다: ${msg.slice(0, 300)}`);
+      await humanClick(
+        page.locator('button', {
+          has: page.getByTestId('csp-connection-cancel'),
+        }),
+      ).catch(() => page.keyboard.press('Escape'));
+    }
+    if (refused.length) {
+      const text = `${name}: VM ${vmIds.length}대 중 ${added.length}대만 연결로 저장됐다 (거절 ${refused.join(', ')})`;
+      console.log(`[결함] ${text}`);
+      $testInfo.annotations.push({ type: '제품 결함', description: text });
+      remember(`defect:connection:${track}`, text);
+    }
+    expect(
+      added.length,
+      `${name} 에 연결이 하나도 저장되지 않았다`,
+    ).toBeGreaterThan(0);
+    // Which source servers made it, so later checks look only for their software.
+    const servers = picked
+      .filter(n => added.includes(String(n.cspResourceId ?? '')))
+      .map(n => {
+        const hit = (process.env.TEST_SW_SOURCES ?? '')
+          .split(',')
+          .map(x => x.trim().split('='))
+          .find(
+            ([, sip]) =>
+              sip &&
+              String(n.id ?? '').includes(`ip-${sip.replace(/\./g, '-')}-`),
+          );
+        return hit?.[0] ?? String(n.id);
+      });
+    remember(`chain-servers:${track}`, servers.join(','));
+    remember(`cloud-node:${track}`, added.join(','));
   },
 );
 
@@ -338,6 +507,60 @@ Then(
 );
 
 /**
+ * The kinds checked on cloud B follow what was chained: the WordPress server alone shows nginx,
+ * every source server (TEST_CHAIN_SOURCE=all) shows the same kinds segment 3b checks. Judged as
+ * the step above: every row of each kind has an outcome.
+ */
+Then(
+  '클라우드 B 로 옮긴 서버들의 소프트웨어 설치 결과가 유형마다 나와 있다',
+  async ({ page: _page }) => {
+    // The kinds each source server carries. Only the servers whose connection was saved on the
+    // cloud source (chain-servers:a) went across, so only theirs are looked for.
+    const KINDS: Record<string, string[]> = {
+      'sw-wordpress': ['nginx', 'mariadb'],
+      'sw-nfs': ['nfs'],
+      'sw-container': ['mariadb', 'tomcat'],
+      'sw-legacy-tomcat': ['tomcat'],
+      'sw-legacy-apache': ['httpd'],
+    };
+    const chained = (recall('chain-servers:a') ?? '')
+      .split(',')
+      .filter(Boolean);
+    const parts =
+      process.env.TEST_CHAIN_SOURCE === 'all'
+        ? [...new Set(chained.flatMap(s => KINDS[s] ?? []))]
+        : ['nginx'];
+    expect(
+      parts.length,
+      '클라우드 B 로 옮긴 서버를 알 수 없다',
+    ).toBeGreaterThan(0);
+    const defect = recall('defect:connection:a');
+    if (defect) console.log(`[결함 반영] ${defect}`);
+    const rows: any[] = scenarioState.swMigrationRows ?? [];
+    for (const part of parts) {
+      const hits = rows.filter(r =>
+        String(r.software_name ?? '')
+          .toLowerCase()
+          .includes(part),
+      );
+      expect(
+        hits.length,
+        `설치 목록에 이름에 ${part} 가 들어간 항목이 없다 — 수집된 이름: ${rows
+          .map(r => r.software_name)
+          .join(', ')}`,
+      ).toBeGreaterThan(0);
+      for (const r of hits)
+        expect(
+          ['finished', 'failed'],
+          `${r.software_name} 설치가 아직 끝나지 않았다: ${r.status}`,
+        ).toContain(r.status);
+      const kinds = (scenarioState.swResultKinds ??= [] as string[]);
+      if (!kinds.includes(part)) kinds.push(part);
+    }
+  },
+);
+
+/**
  * Report the install result: how many succeeded, how many failed, and why each failure failed.
  *
  * The scenario passes either way. Failures are attached to the report and added as annotations so
@@ -429,6 +652,12 @@ Then(
     await expect(value('Source Model')).not.toContainText('model not found');
     await expect(value('Target Model')).not.toContainText('model not found');
     await expect(value('Target Model')).toContainText(/\(/);
+    // Show the lineage rows, not only check them: the detail opens below the list
+    await value('Target Model')
+      .scrollIntoViewIfNeeded()
+      .catch(() => {});
+    await page.waitForTimeout(2_000);
+    await snap(page, `${track}-출처모델`);
   },
 );
 
@@ -474,7 +703,12 @@ Then('워크플로우 실행이 화면에서 끝날 때까지 기다린다', asy
     state.toLowerCase(),
     `"${name}" 실행이 화면에서 ${state} 로 끝났다`,
   ).toBe('success');
+  await page
+    .getByTestId('workflow-run-viewer')
+    .scrollIntoViewIfNeeded()
+    .catch(() => {});
   await page.waitForTimeout(1_500); // let the finished run be seen before leaving
+  await snap(page, `${name}-실행결과`);
 });
 
 /** Scroll the infra detail (Detail tab) to its end so every field is on screen once. */
@@ -485,6 +719,7 @@ Then('인프라 상세를 끝까지 내려 본다', async ({ page }) => {
 
 /** Scroll the selected server's detail to its end so every field is on screen once. */
 Then('노드 상세를 끝까지 내려 본다', async ({ page }) => {
+  await snap(page, '노드상세');
   await scrollThroughSlowly(page.getByTestId('node-info-spec'));
   await page.waitForTimeout(1_500);
 });

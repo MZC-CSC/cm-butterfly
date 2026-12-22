@@ -2,6 +2,7 @@ import { createBdd } from 'playwright-bdd';
 import { test } from '../support/fixtures';
 import { LoginPage } from '../pages/login.page';
 import { getUser } from '../fixtures/test-data';
+import { humanClick } from '../support/humanize';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -18,6 +19,16 @@ Given('{string}로 로그인한다', async ({ page }, id: string) => {
   await login.goto();
   await login.login(u.id, u.password);
   await login.expectLoggedIn();
+  // The Migration Guide greets a new session with a Welcome dialog. Close it the way a person
+  // does (Just looking) so the next click is not made with the dialog still on screen.
+  const welcome = page.getByTestId('guided-setup-welcome-dismiss');
+  if (
+    await welcome.waitFor({ state: 'visible', timeout: 5_000 }).then(
+      () => true,
+      () => false,
+    )
+  )
+    await humanClick(welcome);
 });
 
 /** Step "open the login screen" */
