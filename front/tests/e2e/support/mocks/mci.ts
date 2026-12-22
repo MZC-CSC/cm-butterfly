@@ -158,6 +158,39 @@ export function armListRefusals(count: number): void {
   listRefusalsRemaining = count;
 }
 
+/**
+ * Three adjacent rows for the scenario about the selection following the rows (BAR-2490).
+ *
+ * Off unless the scenario asks for them: they go at the top of the list, and adding them for
+ * everyone would push other scenarios' rows onto a second page.
+ *
+ * The point is what happens when a row *above* the chosen one leaves the list on a background
+ * re-read. The table used to keep the selection as a row position, so the same position then
+ * pointed at the row below, and the delete dialog opened for a workload nobody had picked.
+ */
+export const MOCK_SHIFT_INFRA_IDS = [
+  'mock-shift-a',
+  'mock-shift-b',
+  'mock-shift-c',
+];
+let shiftRowsOn = false;
+let droppedFromList = new Set<string>();
+
+/** Put the three adjacent rows at the top of the list. */
+export function armShiftRows(): void {
+  shiftRowsOn = true;
+}
+
+/**
+ * Leave this infra out of every list answer from now on - what a finished delete looks like.
+ *
+ * Only the list changes. The delete record stays as it was, so the screen keeps re-reading in
+ * the background exactly as it does while a real delete runs.
+ */
+export function dropFromList(infraId: string): void {
+  droppedFromList.add(infraId);
+}
+
 /** How many refusals before it is taken. Two is enough to show a count that moves. */
 const BUSY_REFUSALS_BEFORE_ACCEPT = 2;
 
@@ -225,6 +258,8 @@ export function registerMciMocks(mock: ApiMock): ApiMock {
   // Each run starts with the busy target able to turn requests away again.
   busyRefusals = {};
   deleteRecords = {};
+  shiftRowsOn = false;
+  droppedFromList = new Set();
 
   return mock.use({
     // ── The console's own delete-request store ──────────────────────────
@@ -254,9 +289,11 @@ export function registerMciMocks(mock: ApiMock): ApiMock {
         listRefusalsRemaining -= 1;
         return refusedForNow();
       }
-      return ok({
-        data: { infra: MOCK_ALL_INFRA_IDS.map(id => infraItem(id)) },
-      });
+      const ids = [
+        ...(shiftRowsOn ? MOCK_SHIFT_INFRA_IDS : []),
+        ...MOCK_ALL_INFRA_IDS,
+      ].filter(id => !droppedFromList.has(id));
+      return ok({ data: { infra: ids.map(id => infraItem(id)) } });
     },
 
     // Detail — called when the server tab opens. Echo whichever infra was asked for; returning a
