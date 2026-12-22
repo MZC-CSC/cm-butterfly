@@ -452,6 +452,29 @@ export class WorkloadPage {
   // ── Deleting a mixed selection (BAR-1717) ──────────────────────────────
 
   /** Selects several rows at once, in the order given. */
+  /**
+   * Select this infra and nothing else.
+   *
+   * Rows chosen earlier stay chosen (a row a delete was just sent for, say), so they are cleared
+   * first - by pressing them, as a person would. Rows are told apart by the attributes the list
+   * puts on them, never by position.
+   */
+  async selectOnlyMci(infraName: string): Promise<void> {
+    const others = this.page.locator(
+      `tr.tr-selected:not(:has([data-infra-id="${infraName}"])):not(:has([data-infra-uid="${infraName}"]))`,
+    );
+    for (let n = await others.count(); n > 0; n = await others.count()) {
+      await humanClick(
+        others
+          .first()
+          .locator('td.select-checkbox .p-checkbox, input[type="checkbox"]')
+          .first(),
+      );
+      await expect(others).toHaveCount(n - 1, { timeout: 5_000 });
+    }
+    await this.selectMci(infraName);
+  }
+
   async selectMcis(infraNames: string[]): Promise<void> {
     for (const name of infraNames) {
       await this.selectMci(name);
@@ -573,6 +596,18 @@ export class WorkloadPage {
         .filter({ hasText: infraName })
         .first(),
     ).toBeVisible({ timeout: 10_000 });
+  }
+
+  /**
+   * The workloads the dialog is about to act on, by name and in order.
+   *
+   * Read from the dialog itself rather than from the rows that were clicked: the defect this
+   * guards against (BAR-2490) was exactly the two disagreeing.
+   */
+  async expectDeleteTargetNames(names: string[]): Promise<void> {
+    await expect(
+      this.deleteModal.getByTestId('mci-delete-target-name'),
+    ).toHaveText(names, { timeout: 10_000 });
   }
 
   /** How many workloads the confirm step says this request covers. */
