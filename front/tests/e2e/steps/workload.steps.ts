@@ -6,7 +6,12 @@ import type { LifecycleActionName } from '../pages/workload.page';
 import { workload, testNamespace } from '../fixtures/test-data';
 import { scenarioState } from '../support/world';
 import { snapshotCspResources, orphanReport } from '../support/orphanResources';
-import { armListRefusals, MOCK_BULK_INFRA_IDS } from '../support/mocks/mci';
+import {
+  armListRefusals,
+  armShiftRows,
+  dropFromList,
+  MOCK_BULK_INFRA_IDS,
+} from '../support/mocks/mci';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -867,4 +872,48 @@ Given('생성된 인프라의 노드 목록이 보인다', async ({ page }) => {
 /** Step "first clean up the workload left by a previous run" — if a dead infra with the same name (infra101) remains, remove it before starting */
 Given('앞선 실행이 남긴 워크로드를 정리한다', async ({ page }) => {
   await new WorkloadPage(page).removeStaleInfra(workload.infraName);
+});
+
+// ── The selection follows the rows (BAR-2490) ─────────────────────────────
+
+/** Step "put three neighbouring infras at the top of the list" */
+Given('목록 맨 위에 이웃한 인프라 세 개를 둔다', async ({ page }) => {
+  armShiftRows();
+  // Opening the screen we are already on does nothing, so the list is read again by reloading.
+  await page.reload();
+  const wl = new WorkloadPage(page);
+  await wl.expectMciListLoaded();
+  await expect(wl.mciRow('mock-shift-c')).toBeVisible({ timeout: 20_000 });
+});
+
+/**
+ * Step "wait until {infra} leaves the list".
+ *
+ * No navigation and no reload here - both would throw the selection away and hide the defect.
+ * The row has to go on the screen's own background re-read, the one that runs while a delete is
+ * in progress.
+ */
+When(
+  '{string} 가 목록에서 빠질 때까지 기다린다',
+  async ({ page }, infraName: string) => {
+    dropFromList(infraName);
+    await expect(new WorkloadPage(page).mciRow(infraName)).toHaveCount(0, {
+      timeout: 30_000,
+    });
+  },
+);
+
+/** Step "select {infra} and nothing else" - the other rows are cleared first, as a person would */
+When('{string} 인프라만 선택한다', async ({ page }, infraName: string) => {
+  await new WorkloadPage(page).selectOnlyMci(infraName);
+});
+
+/** Step "press the delete button" - on whatever is selected now, without choosing again */
+When('휴지통을 눌러 삭제 모달을 연다', async ({ page }) => {
+  await new WorkloadPage(page).openDeleteModal();
+});
+
+/** Step "the dialog acts on {infra} and nothing else" */
+Then('삭제 대상은 {string} 하나뿐이다', async ({ page }, infraName: string) => {
+  await new WorkloadPage(page).expectDeleteTargetNames([infraName]);
 });
